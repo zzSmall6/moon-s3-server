@@ -1,5 +1,16 @@
 # v0.1.3
 
+## Unreleased P0 improvements
+
+- UploadPartCopy with bounded buffers, source conditions/version selection,
+  destination quota and disk admission; ListObjects V1 marker pagination.
+- Derived SQLite inventory, cursor-based V2 pagination and incremental bucket
+  quota totals, rebuilt on startup/recovery. Runtime requires `libsqlite3.so.0`.
+- Transactional content SHA-256, offline `admin.py scrub`, corruption reports
+  and resource-limited scheduling examples. See [storage details](storage-index.md).
+- External selection expands to 50 Ceph cases and eight SDK suites. Existing
+  acceptance records describe the earlier release; new runs identify this source.
+
 ## Delivery toolchain update
 
 This release pins `moonc v1.0.0-rc1+3c0520448`, satisfying the
@@ -29,7 +40,7 @@ storage layout or metadata record. See [administration](administration.md).
 This version passed [single-machine delivery acceptance](acceptance.md). Compatibility is
 the [documented S3 subset](compatibility.md), without general IAM/ACL,
 encryption, distributed storage or online backup. Quotas count retained payload,
-not physical allocation; inventory scans can slow writes to large buckets.
+not physical allocation; startup rebuilds and deep per-key histories still incur scans.
 Allow disk space for staging, transaction copies, history and backups.
 
 ## Previous version

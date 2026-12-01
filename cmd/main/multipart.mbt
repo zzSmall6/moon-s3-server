@@ -81,20 +81,28 @@ async fn cleanup_multipart(config : Config) -> Unit {
       match load_upload(config, bucket, id) {
         Some(upload) =>
           if upload.initiated <= now - config.multipart_ttl {
+            let inventory_valid = config.inventory_valid
+            config.inventory_valid = false
             @fs.rmdir(
               upload_dir(config, bucket, id),
               recursive=true,
               allow_missing=true,
             )
+            inventory_update_upload(config, bucket, id)
+            config.inventory_valid = inventory_valid
           }
         None =>
           if @fs.mtime(upload_dir(config, bucket, id)).0 <=
             now - config.multipart_ttl {
+            let inventory_valid = config.inventory_valid
+            config.inventory_valid = false
             @fs.rmdir(
               upload_dir(config, bucket, id),
               recursive=true,
               allow_missing=true,
             )
+            inventory_update_upload(config, bucket, id)
+            config.inventory_valid = inventory_valid
           }
       }
     }
@@ -207,8 +215,12 @@ async fn upload_part(
     }
     None => @fs.write_file(temporary, body, sync=Full)
   }
+  let inventory_valid = config.inventory_valid
+  config.inventory_valid = false
   @fs.rename(temporary, path, replace=true)
   sync_directory(upload_dir(config, bucket, upload.id))
+  inventory_update_upload(config, bucket, upload.id)
+  config.inventory_valid = inventory_valid
   conn.send_response(200, "OK", extra_headers={
     "ETag": "\"" + etag + "\"",
     "Access-Control-Allow-Origin": config.cors_origin,
@@ -403,6 +415,9 @@ async fn complete_upload(
     ) {
     return
   }
+  if !check_upload_disk(config, total, conn) {
+    return
+  }
   let file = @fs.create(assembled, allow_existing=true)
   defer file.close()
   for (number, _) in parts {
@@ -411,7 +426,12 @@ async fn complete_upload(
       mode=ReadOnly,
     )
     defer part.close()
-    file.write_reader(part)
+    while part.read_some(max_len=65536) is Some(chunk) {
+      if !check_upload_disk(config, chunk.length().to_int64(), conn) {
+        return
+      }
+      file.write(chunk)
+    }
   }
   file.sync()
   prepare_object(config, bucket, upload.key)
@@ -581,12 +601,17 @@ async fn handle_multipart(
   conn : ResponseConnection,
   staged? : RequestBody,
 ) -> Unit {
-  if request.headers.contains(@http.CaseInsensitiveString("x-amz-copy-source")) {
+  if request.headers.contains(@http.CaseInsensitiveString("x-amz-copy-source")) &&
+    (
+      !(request.meth is Put) ||
+      @core.query_value(params, "partNumber") is None ||
+      @core.query_value(params, "uploadId") is None
+    ) {
     send_error(
       conn,
-      501,
-      "NotImplemented",
-      "Multipart part copying is not supported.",
+      400,
+      "InvalidRequest",
+      "Part copying requires PUT with uploadId and partNumber.",
       config.cors_origin,
     )
     return
@@ -686,11 +711,15 @@ async fn handle_multipart(
   }
   if upload.initiated <=
     (@env.now() / 1000UL).reinterpret_as_int64() - config.multipart_ttl {
+    let inventory_valid = config.inventory_valid
+    config.inventory_valid = false
     @fs.rmdir(
       upload_dir(config, bucket, id),
       recursive=true,
       allow_missing=true,
     )
+    inventory_update_upload(config, bucket, id)
+    config.inventory_valid = inventory_valid
     send_error(
       conn,
       404,
@@ -715,7 +744,13 @@ async fn handle_multipart(
       )
       return
     }
-    upload_part(config, bucket, upload, number, body, conn, staged?)
+    if request.headers.contains(
+        @http.CaseInsensitiveString("x-amz-copy-source"),
+      ) {
+      copy_part(config, request, bucket, upload, number, body, conn)
+    } else {
+      upload_part(config, bucket, upload, number, body, conn, staged?)
+    }
     return
   }
   if part_number is Some(_) {
@@ -732,11 +767,15 @@ async fn handle_multipart(
     Get => list_parts(config, bucket, upload, params, conn)
     Post => complete_upload(config, bucket, upload, body, conn)
     Delete => {
+      let inventory_valid = config.inventory_valid
+      config.inventory_valid = false
       @fs.rmdir(
         upload_dir(config, bucket, id),
         recursive=true,
         allow_missing=true,
       )
+      inventory_update_upload(config, bucket, id)
+      config.inventory_valid = inventory_valid
       conn.send_response(204, "No Content", extra_headers={
         "Access-Control-Allow-Origin": config.cors_origin,
       })

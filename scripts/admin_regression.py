@@ -128,7 +128,7 @@ def main():
                 original = objects / (key.encode().hex() + ".object")
                 report = admin("check", "--root", root)
                 assert (report["buckets"], report["objects"], report["uploads"]) == (2, 3, 1)
-                assert len(report["warnings"]) == 1
+                assert report["warnings"] == []
                 manifest_before = (root / "backup-bucket/.uploads" / upload / "manifest").read_bytes()
                 for transient in [".object.pending", ".object.txn", ".meta.tmp"]:
                     path = objects / ("invalid".encode().hex() + transient)
@@ -151,7 +151,7 @@ def main():
                 metadata.write_bytes(saved_metadata)
                 with original.open("r+b") as changed:
                     changed.write(b"!")
-                assert "MD5 mismatch" in admin("check", "--root", root, success=False)["error"]
+                assert "SHA-256 mismatch" in admin("check", "--root", root, success=False)["error"]
                 with original.open("r+b") as changed:
                     changed.write(payload[:1])
                 original_time = original.stat().st_mtime_ns

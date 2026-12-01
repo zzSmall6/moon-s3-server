@@ -4,6 +4,8 @@ struct Config {
   listen : String
   credentials : Map[String, Credential]?
   bucket_quotas : Map[String, Int64]
+  mut inventory_ready : Bool
+  mut inventory_valid : Bool
   cors_origin : String
   mutation_lock : @async.Mutex
   multipart_ttl : Int64
@@ -48,6 +50,8 @@ async fn load_config() -> Config {
     }
   }
   Config::{
+    inventory_ready: false,
+    inventory_valid: false,
     root: setting("root", "./data"),
     bucket_quotas: parse_bucket_quotas(
       @json.parse(
@@ -688,7 +692,21 @@ async fn delete_bucket(
     )
     return
   }
+  let inventory_valid = config.inventory_valid
+  config.inventory_valid = false
   @fs.rmdir(dir, recursive=true, allow_missing=true)
+  ignore(
+    inventory_sql(
+      "DELETE FROM objects WHERE bucket='" +
+      bucket +
+      "'; DELETE FROM uploads WHERE bucket='" +
+      bucket +
+      "'; DELETE FROM totals WHERE bucket='" +
+      bucket +
+      "';",
+    ),
+  )
+  config.inventory_valid = inventory_valid
   conn.send_response(204, "No Content", extra_headers={
     "Access-Control-Allow-Origin": config.cors_origin,
   })
@@ -726,12 +744,6 @@ async fn list_objects(
   params : Array[@core.QueryParam],
   conn : ResponseConnection,
 ) -> Unit {
-  recover_bucket(config, bucket) catch {
-    error => {
-      storage_error(config, conn, error)
-      return
-    }
-  }
   let dir = objects_dir(config, bucket)
   if !@fs.exists(dir) {
     send_error(
@@ -762,8 +774,10 @@ async fn list_objects(
     }
   }
   let delimiter = @core.query_value(params, "delimiter").unwrap_or("")
+  let v2 = @core.query_value(params, "list-type") == Some("2")
   let owner = match @core.query_value(params, "fetch-owner") {
-    None | Some("false") => false
+    None => !v2
+    Some("false") => false
     Some("true") => true
     _ => {
       send_error(
@@ -786,7 +800,30 @@ async fn list_objects(
     )
     return
   }
-  let start_after = @core.query_value(params, "start-after").unwrap_or("")
+  if (v2 && @core.query_value(params, "marker") is Some(_)) ||
+    (
+      !v2 &&
+      ["start-after", "continuation-token", "fetch-owner"].any(name => {
+        @core.query_value(params, name) is Some(_)
+      })
+    ) {
+    send_error(
+      conn,
+      400,
+      "InvalidArgument",
+      "Listing parameters do not match the selected API version.",
+      config.cors_origin,
+    )
+    return
+  }
+  let start_after = @core.query_value(
+    params,
+    if v2 {
+      "start-after"
+    } else {
+      "marker"
+    },
+  ).unwrap_or("")
   let url_encoded = match @core.query_value(params, "encoding-type") {
     None => false
     Some("url") => true
@@ -801,8 +838,13 @@ async fn list_objects(
       return
     }
   }
+  let token = @core.query_value(params, "continuation-token")
+  let cursor = match token {
+    Some(token) => listing_cursor(token)
+    None => None
+  }
   let offset = match
-    parse_list_number(@core.query_value(params, "continuation-token"), 0) {
+    (if cursor is Some(_) { Some(0) } else { parse_list_number(token, 0) }) {
     Some(value) => value
     None => {
       send_error(
@@ -815,25 +857,14 @@ async fn list_objects(
       return
     }
   }
-  let keys : Array[String] = []
-  for entry in @fs.readdir(dir, include_hidden=false, sort=true) {
-    if entry.has_suffix(".object") {
-      let key = storage_key(
-        config,
-        bucket,
-        entry[:entry.length() - 7].to_owned(),
-      )
-      if key.has_prefix(prefix) {
-        keys.push(key)
-      }
-    }
-  }
-  let entries = list_entries(keys, prefix, delimiter, start_after)
-  let start = if offset < entries.length() { offset } else { entries.length() }
-  let end = if max_keys >= entries.length() - start {
+  let entries = inventory_entries(
+    config, bucket, prefix, delimiter, start_after, cursor, offset, max_keys,
+  )
+  let start = 0
+  let end = if max_keys >= entries.length() {
     entries.length()
   } else {
-    start + max_keys
+    max_keys
   }
   let mut body = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>" +
     "<ListBucketResult xmlns=\"http://s3.amazonaws.com/doc/2006-03-01/\">" +
@@ -841,12 +872,16 @@ async fn list_objects(
     @core.xml_escape(bucket) +
     "</Name><Prefix>" +
     list_xml_value(prefix, url_encoded) +
-    "</Prefix><KeyCount>" +
-    (end - start).to_string() +
-    "</KeyCount><MaxKeys>" +
+    "</Prefix>" +
+    (if v2 {
+      "<KeyCount>" + (end - start).to_string() + "</KeyCount>"
+    } else {
+      "<Marker>" + list_xml_value(start_after, url_encoded) + "</Marker>"
+    }) +
+    "<MaxKeys>" +
     max_keys.to_string() +
     "</MaxKeys>"
-  if @core.query_value(params, "delimiter") is Some(_) {
+  if !delimiter.is_empty() {
     body += "<Delimiter>" +
       list_xml_value(delimiter, url_encoded) +
       "</Delimiter>"
@@ -868,9 +903,16 @@ async fn list_objects(
   let truncated_text = if truncated { "true" } else { "false" }
   body += "<IsTruncated>" + truncated_text + "</IsTruncated>"
   if truncated {
-    body += "<NextContinuationToken>" +
-      end.to_string() +
+    body += if v2 {
+      "<NextContinuationToken>" +
+      (if entries[end - 1].1 { "p-" } else { "o-" }) +
+      inventory_key(entries[end - 1].0) +
       "</NextContinuationToken>"
+    } else {
+      "<NextMarker>" +
+      list_xml_value(entries[end - 1].0, url_encoded) +
+      "</NextMarker>"
+    }
   }
   for i in start..<end {
     let (key, common_prefix) = entries[i]
@@ -1422,7 +1464,10 @@ async fn handle_request(
       match key {
         None =>
           match request.meth {
-            Get => list_objects(config, name, params, conn)
+            Get =>
+              list_objects(config, name, params, conn) catch {
+                error => storage_error(config, conn, error)
+              }
             Head => {
               if @fs.exists(bucket_dir(config, name)) {
                 conn.send_response(200, "OK", extra_headers={
@@ -1570,6 +1615,8 @@ async fn start_server() -> Unit {
     }
   }
   cleanup_multipart(config)
+  inventory_start(config)
+  defer inventory_close()
   let listen = @socket.Addr::parse(config.listen) catch {
     _ => {
       log_event(

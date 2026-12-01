@@ -89,8 +89,10 @@ Reads and deletions remain usable to reclaim space. The check uses `statvfs`
 capacity available to the service user and accounts conservatively for its
 outstanding chunk writes. Other processes, filesystem allocation granularity
 and metadata can consume space after a check: this is best-effort admission
-protection, not a filesystem quota. Copy, multipart completion, versioning
-metadata and offline backups are outside this upload guard. A value of zero
+protection, not a filesystem quota. Copy, copied parts and multipart assembly
+also check the reserve before payload writes and between chunks. Versioning
+metadata, current-version cache refreshes and offline backups remain outside
+this guard. A value of zero
 removes the reserve but still requires capacity for the next payload write.
 
 Authenticated metrics expose `moon_s3_disk_available_bytes` (fresh observation,

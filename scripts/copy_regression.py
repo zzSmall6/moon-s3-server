@@ -200,13 +200,10 @@ def main():
                         check_copy(request("PUT", link.path + "?" + link.query, headers={"x-amz-copy-source": source_path.lstrip("/")}, authenticated=False), payload)
                         multipart = {"Bucket": "source-bucket", "Key": "multipart"}
                         upload = client.create_multipart_upload(**multipart, ContentType="application/multipart")["UploadId"]
-                        try:
-                            client.upload_part_copy(**multipart, UploadId=upload, PartNumber=1, CopySource=source)
-                        except client.exceptions.ClientError as failure:
-                            assert failure.response["Error"]["Code"] == "NotImplemented"
-                        else:
-                            raise AssertionError("UploadPartCopy must not silently create an empty part")
-                        assert not client.list_parts(**multipart, UploadId=upload).get("Parts")
+                        copied = client.upload_part_copy(**multipart, UploadId=upload, PartNumber=1, CopySource=source)
+                        assert copied["CopyPartResult"]["ETag"] == source_etag
+                        listed = client.list_parts(**multipart, UploadId=upload)["Parts"]
+                        assert len(listed) == 1 and listed[0]["Size"] == len(payload)
                         first = b"a" * (5 * 1024 * 1024)
                         last = b"final part"
                         parts = []

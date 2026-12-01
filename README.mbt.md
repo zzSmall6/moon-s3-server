@@ -8,12 +8,12 @@ path-style URLs.
 
 ## Features
 
-- Bucket/object CRUD, batch delete, paginated ListObjectsV2, Range and conditional requests.
+- Bucket/object CRUD, batch delete, indexed ListObjects V1/V2, Range and conditional requests.
 - SigV4, presigned URLs, multiple access keys and per-key bucket permissions.
-- Resumable multipart uploads, versioning, server-side copy and custom metadata.
+- Resumable multipart uploads, UploadPartCopy, versioning, server-side copy and custom metadata.
 - Bucket payload quotas, bounded disk staging and a configurable free-space reserve.
 - Bucket CORS, restricted public-read policies and durable event webhooks.
-- Transaction recovery, offline backup/restore, management CLI and Web console.
+- Transaction recovery, SHA-256 integrity patrol, offline backup/restore, CLI and Web console.
 - JSON configuration, graceful shutdown, logs, metrics and Docker packaging.
 
 `0.1.3` updates the compiler to `moonc 1.0.0-rc1` and includes delivery
@@ -24,6 +24,7 @@ acceptance records. See [release notes](docs/release-notes.md).
 Requires [MoonBit](https://www.moonbitlang.com/download/) with
 **`moonc >= 1.0.0-rc1`**. CI pins `moonc v1.0.0-rc1+3c0520448`
 and `moon 0.1.20261126`; see [toolchain setup](docs/releasing.md#toolchain).
+Native runtime requires `libsqlite3.so.0` (`libsqlite3-0` on Debian/Ubuntu).
 
 ```bash
 git clone https://github.com/zzSmall6/moon-s3-server.git
@@ -50,11 +51,11 @@ See [configuration and deployment](docs/deployment.md).
 ## Compatibility and limits
 
 Tested with boto3/botocore `1.44.0`, AWS CLI `2.22.35`, TLS MinIO `mc`
-and 33 selected Ceph cases. Use SigV4, path-style addressing and optional
+and selected Ceph cases. Use SigV4, path-style addressing and optional
 checksums set to `when_required`; see the [exact API boundary](docs/compatibility.md).
 
 - One process per data directory; no distributed storage or online backup.
-- No general IAM/ACL, encryption, STS, AWS streaming signatures or UploadPartCopy.
+- No general IAM/ACL, encryption, STS or AWS streaming signatures.
 - Object keys: 1–1024 UTF-8 bytes. Custom metadata: 2 KiB of ASCII key/value data.
 - Request bodies default to 64 MiB (configurable up to 512 MiB); use multipart for larger objects.
 - Process-crash recovery is tested on Linux; power-loss durability and sustained-load guarantees are outside the acceptance scope.
@@ -80,6 +81,7 @@ python3 scripts/run_regressions.py
 
 The [CLI](docs/cli.md), [Web console](docs/console.md) and
 [offline administration](docs/administration.md) guides cover daily operations.
+See [inventory and integrity](docs/storage-index.md) for resource limits and patrol setup.
 CI runs native checks and all local suites; external compatibility and release
 packaging use manual workflows. See [releasing](docs/releasing.md) and the
 [deployment recovery drill](docs/recovery-drill.md).

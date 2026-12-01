@@ -19,5 +19,5 @@ supported_targets = "+native"
 pkgtype(kind: "executable")
 
 options(
-  "native-stub": [ "operations.c" ],
+  "native-stub": [ "operations.c", "inventory.c" ],
 )

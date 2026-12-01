@@ -7,12 +7,12 @@ MoonBit module name remains `Zz04321/moon-s3-server` to preserve imports.
 ## Automation
 
 - **CI** runs on pushes to `main`, pull requests and manual dispatch. It checks
-  formatting/interfaces, native compilation, unit tests, smoke, all 23 local
+  formatting/interfaces, native compilation, unit tests, smoke, all 24 local
   regression suites and the extracted release bundle. Reports and the test
   bundle are retained as Actions artifacts for 14 days.
 - **External compatibility** runs manually. It installs locked clients,
-  runs AWS CLI, TLS `mc`, the 33 selected unmodified Ceph cases and proxy
-  limits, then all seven SDK suites. Logs/JSON results are retained for 30 days.
+  runs AWS CLI, TLS `mc`, the 50 selected unmodified Ceph cases and proxy
+  limits, then all eight SDK suites. Logs/JSON results are retained for 30 days.
 - **Release bundle** runs manually. It validates local regressions, packages
   and exercises the native release binary, and checks Docker deployment.
   It also runs the [deployment recovery drill](recovery-drill.md); JSON/log
@@ -100,7 +100,8 @@ MOON_S3_ACCESS_KEY=local-access MOON_S3_SECRET_KEY=replace-this-secret \
   MOON_S3_ROOT=./data MOON_S3_LISTEN=127.0.0.1:9000 bin/moon-s3-server
 ```
 
-The binary requires Linux x86-64 and compatible glibc. Official workflow
+The binary requires Linux x86-64, compatible glibc and `libsqlite3.so.0`
+(`libsqlite3-0` on Debian/Ubuntu, included in the Docker images). Official workflow
 bundles are built on Ubuntu 22.04 (glibc 2.35) and also exercised in Debian
 Bookworm (glibc 2.36). Python 3.9+ is required for the bundled CLI, console
 and Linux offline admin tools. Run `python3 scripts/moon_s3.py --help` or

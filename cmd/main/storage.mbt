@@ -89,6 +89,8 @@ async fn recover_object(config : Config, bucket : String, key : String) -> Unit 
     Some(transaction) => transaction
     None => raise Failure("Invalid storage transaction: \{journal}")
   }
+  let inventory_valid = config.inventory_valid
+  config.inventory_valid = false
   match transaction {
     PublishVersion(storage, _) =>
       apply_version_transaction(config, bucket, key, storage, remove=false)
@@ -128,11 +130,16 @@ async fn recover_object(config : Config, bucket : String, key : String) -> Unit 
       sync_directory(uploads)
     }
   }
+  inventory_update_key(config, bucket, key)
+  if upload is Some(id) {
+    inventory_update_upload(config, bucket, id)
+  }
   @fs.remove(journal)
   sync_directory(objects_dir(config, bucket))
   if event is Some(id) {
     release_event(config, id)
   }
+  config.inventory_valid = inventory_valid
 }
 
 ///|
@@ -205,7 +212,10 @@ async fn commit_object(
     "\ncontent-type=" +
     content_type +
     "\n" +
-    user_metadata_record(user_metadata),
+    user_metadata_record(user_metadata) +
+    checksum_record(
+      content_sha256(object_file(config, bucket, key) + ".pending"),
+    ),
     sync=Full,
   )
   let journal = match upload_id {
@@ -274,6 +284,7 @@ async fn recover_bucket(config : Config, bucket : String) -> Unit {
   for entry in @fs.readdir(directory, include_hidden=false) {
     if entry.has_suffix(".meta") {
       ignore(stored_user_metadata(directory + "/" + entry))
+      ignore(stored_checksum(read_text(directory + "/" + entry)))
     }
   }
   let uploads = bucket_dir(config, bucket) + "/.uploads"

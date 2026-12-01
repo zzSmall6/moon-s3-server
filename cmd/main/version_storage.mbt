@@ -7,6 +7,7 @@ struct ObjectVersion {
   etag : String
   content_type : String
   user_metadata : String
+  sha256 : String
   modified : Int64
   size : Int64
 }
@@ -98,7 +99,7 @@ async fn object_versions(
         }
         if ![
             "version-id", "order", "delete-marker", "etag", "content-type", "modified",
-            "user-metadata",
+            "user-metadata", "sha256",
           ].contains(name) ||
           fields.contains(name) {
           raise Failure("Invalid or duplicate version field: \{record}")
@@ -106,7 +107,8 @@ async fn object_versions(
         fields[name] = true
       }
       if fields.length() -
-        (if fields.contains("user-metadata") { 1 } else { 0 }) !=
+        (if fields.contains("user-metadata") { 1 } else { 0 }) -
+        (if fields.contains("sha256") { 1 } else { 0 }) !=
         6 {
         raise Failure("Incomplete version record: \{record}")
       }
@@ -124,13 +126,15 @@ async fn object_versions(
       let etag = meta_value(text, "etag")
       let content_type = meta_value(text, "content-type")
       let user_metadata = stored_user_metadata(record)
+      let sha256 = stored_checksum(text)
       if (
           marker == "true" &&
           (
             @fs.exists(path) ||
             !etag.is_empty() ||
             !content_type.is_empty() ||
-            !user_metadata.is_empty()
+            !user_metadata.is_empty() ||
+            !sha256.is_empty()
           )
         ) ||
         (marker == "false" && !valid_version_etag(etag)) {
@@ -149,6 +153,7 @@ async fn object_versions(
         etag,
         content_type,
         user_metadata,
+        sha256,
         size,
       })
     }
@@ -177,6 +182,7 @@ async fn legacy_version(
     etag,
     content_type,
     user_metadata,
+    sha256: stored_checksum(read_text(meta_file(config, bucket, key))),
     modified: file_modified(path),
     size: @fs.file_size(path),
   })
@@ -258,7 +264,8 @@ fn version_record(version : ObjectVersion) -> String {
   "\nmodified=" +
   version.modified.to_string() +
   "\n" +
-  user_metadata_record(version.user_metadata)
+  user_metadata_record(version.user_metadata) +
+  checksum_record(version.sha256)
 }
 
 ///|
@@ -316,7 +323,8 @@ async fn refresh_current_version(
       "\nversion-id=" +
       version.id +
       "\n" +
-      user_metadata_record(version.user_metadata),
+      user_metadata_record(version.user_metadata) +
+      checksum_record(version.sha256),
       sync=Full,
     )
     @fs.rename(content + ".pending", content, replace=true)
@@ -407,6 +415,11 @@ async fn commit_version(
     etag,
     content_type,
     user_metadata,
+    sha256: if marker {
+      ""
+    } else {
+      content_sha256(stage + "/content")
+    },
     modified,
     size: 0L,
   }

@@ -1,0 +1,10 @@
+[Unit]
+Description=Schedule Moon S3 offline content patrol
+
+[Timer]
+OnCalendar=daily
+RandomizedDelaySec=30m
+Persistent=true
+
+[Install]
+WantedBy=timers.target

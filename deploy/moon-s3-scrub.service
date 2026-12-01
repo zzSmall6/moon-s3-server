@@ -1,0 +1,17 @@
+[Unit]
+Description=Moon S3 offline content integrity patrol
+ConditionPathIsDirectory=/var/lib/moon-s3
+
+[Service]
+Type=oneshot
+User=moon-s3
+Group=moon-s3
+Nice=19
+IOSchedulingClass=idle
+CPUQuota=20%
+MemoryMax=256M
+ExecStart=/usr/bin/python3 /opt/moon-s3/scripts/admin.py scrub --root /var/lib/moon-s3
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ReadWritePaths=/var/lib/moon-s3

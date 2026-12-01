@@ -169,7 +169,11 @@ async fn copy_object(
     send_error(
       conn,
       404,
-      "NoSuchKey",
+      if source_version is Some(_) {
+        "NoSuchVersion"
+      } else {
+        "NoSuchKey"
+      },
       "The source object does not exist.",
       config.cors_origin,
     )
@@ -264,11 +268,17 @@ async fn copy_object(
   if !check_object_quota(config, bucket, key, source.size(), conn) {
     return
   }
+  if !check_upload_disk(config, source.size(), conn) {
+    return
+  }
   prepare_object(config, bucket, key)
   let destination = @fs.create(object_file(config, bucket, key) + ".pending")
   defer destination.close()
   let digest = @crypto.MD5::new()
   while source.read_some(max_len=65536) is Some(chunk) {
+    if !check_upload_disk(config, chunk.length().to_int64(), conn) {
+      return
+    }
     digest.update(chunk)
     destination.write(chunk)
   }

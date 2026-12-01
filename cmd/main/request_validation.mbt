@@ -71,10 +71,10 @@ fn unsupported_query(params : Array[@core.QueryParam]) -> Bool {
     ![
       "cors", "versioning", "versions", "versionId", "policy", "location", "delete",
       "uploads", "uploadId", "partNumber", "list-type", "prefix", "delimiter", "start-after",
-      "continuation-token", "encoding-type", "max-keys", "fetch-owner", "max-parts",
-      "part-number-marker", "max-uploads", "key-marker", "version-id-marker", "upload-id-marker",
-      "X-Amz-Algorithm", "X-Amz-Credential", "X-Amz-Date", "X-Amz-Expires", "X-Amz-SignedHeaders",
-      "X-Amz-Signature", "x-id",
+      "continuation-token", "marker", "encoding-type", "max-keys", "fetch-owner",
+      "max-parts", "part-number-marker", "max-uploads", "key-marker", "version-id-marker",
+      "upload-id-marker", "X-Amz-Algorithm", "X-Amz-Credential", "X-Amz-Date", "X-Amz-Expires",
+      "X-Amz-SignedHeaders", "X-Amz-Signature", "x-id",
     ].contains(param.name)
   })
 }
@@ -141,7 +141,7 @@ fn valid_operation_query(
     } else if request.meth is Get {
       allowed = [
         "list-type", "prefix", "delimiter", "start-after", "continuation-token",
-        "encoding-type", "max-keys", "fetch-owner",
+        "marker", "encoding-type", "max-keys", "fetch-owner",
       ]
     }
   }

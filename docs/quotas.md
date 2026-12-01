@@ -71,10 +71,11 @@ buckets, including configured buckets that do not yet exist:
 
 Remaining bytes clamp to zero when usage exceeds the configured limit.
 Bucket labels come from administrator configuration, not request input.
-Unconfigured buckets are not included. Usage scanning and projected-write
-checks run under the mutation lock; configured buckets with large inventories
-can increase write/metrics latency. This first implementation favors restart
-consistency over an incremental persistent index. Physical disk usage, host
+Unconfigured buckets are not included. Projected-write checks and inventory
+updates run under the mutation lock. Bucket usage comes from incremental
+SQLite totals instead of a full bucket scan on each write or metrics request.
+Startup rebuilds totals from authoritative payload/version records; see
+[inventory and integrity](storage-index.md). Physical disk usage, host
 quotas and allocation races from unrelated processes remain separate concerns.
 
 Run `python3 scripts/quota_regression.py` for boundary/replacement, concurrent

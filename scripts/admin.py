@@ -16,6 +16,7 @@ import stat
 import sys
 import tarfile
 import tempfile
+import time
 import xml.etree.ElementTree as ET
 
 
@@ -95,6 +96,12 @@ def scan(root):
             if name == ".lock":
                 require(stat.S_ISREG(info.st_mode), "Data lock must be a regular file")
                 continue
+            if name == ".inventory":
+                require(stat.S_ISDIR(info.st_mode), "Inventory must be a directory")
+                require(all(entry.is_file() and not entry.is_symlink() and entry.name in
+                            {"index.sqlite", "index.sqlite-journal", "index.sqlite-wal", "index.sqlite-shm"}
+                            for entry in path.iterdir()), "Invalid derived inventory files")
+                continue
             require(stat.S_ISDIR(info.st_mode) or stat.S_ISREG(info.st_mode),
                     f"Symlinks and special files are unsupported: {name}")
             require(info.st_nlink == 1 or stat.S_ISDIR(info.st_mode), f"Hard links are unsupported: {name}")
@@ -116,9 +123,11 @@ def fields(path, expected, optional=()):
         if not line:
             continue
         name, separator, value = line.partition("=")
-        require(separator and name in (*expected, *optional, "user-metadata") and name not in values, f"Invalid metadata: {path.name}")
+        require(separator and name in (*expected, *optional, "user-metadata", "sha256") and name not in values, f"Invalid metadata: {path.name}")
         values[name] = value
     require(set(expected) <= set(values), f"Missing metadata fields: {path.name}")
+    if "sha256" in values:
+        require(re.fullmatch(r"[0-9a-f]{64}", values["sha256"]), f"Invalid SHA-256: {path}")
     if "user-metadata" in values:
         metadata = json.loads(values["user-metadata"], object_pairs_hook=unique_json)
         require(isinstance(metadata, dict), "Invalid user metadata record")
@@ -137,6 +146,46 @@ def digest_file(path, algorithm="sha256"):
         while block := source.read(BLOCK_SIZE):
             digest.update(block)
     return digest.hexdigest()
+
+
+def scrub(root):
+    entries = scan(root)
+    checked = 0
+    legacy = []
+    errors = []
+    for name in entries:
+        parts = pathlib.PurePosixPath(name).parts
+        if len(parts) == 3 and parts[1] == "objects" and name.endswith(".meta"):
+            content = name[:-5] + ".object"
+            expected = ("etag", "content-type")
+            optional = ("modified", "version-id")
+        elif len(parts) == 5 and parts[1] == ".versions" and parts[-1] == "record":
+            content = str(pathlib.PurePosixPath(name).parent / "content")
+            expected = ("version-id", "order", "delete-marker", "etag", "content-type", "modified")
+            optional = ()
+        else:
+            continue
+        try:
+            values = fields(root / name, expected, optional)
+            if values.get("delete-marker") == "true":
+                continue
+            if "sha256" in values:
+                require(digest_file(root / content) == values["sha256"], "SHA-256 mismatch")
+                checked += 1
+            elif "-" not in values["etag"]:
+                require(digest_file(root / content, "md5") == values["etag"], "MD5 mismatch")
+                checked += 1
+            else:
+                legacy.append(content)
+        except (AdminError, OSError, ValueError) as error:
+            errors.append({"path": content, "error": str(error)})
+        time.sleep(0.001)
+    if not errors:
+        try:
+            inspect_storage(root, entries)
+        except (AdminError, OSError, ValueError) as error:
+            errors.append({"path": ".", "error": str(error)})
+    return {"ok": not errors, "checked": checked, "legacy_without_checksum": legacy, "errors": errors}
 
 
 def validate_cors(path):
@@ -328,10 +377,13 @@ def inspect_storage(root, entries):
                 metadata = fields(root / companion, ("etag", "content-type"), ("modified", "version-id"))
                 require(("modified" in metadata) == ("version-id" in metadata), f"Incomplete current version metadata: {companion}")
                 etag = metadata["etag"]
+                if "sha256" in metadata:
+                    require(digest_file(root / name) == metadata["sha256"], f"Object SHA-256 mismatch: {name}")
                 require(re.fullmatch(r"[0-9a-f]{32}(?:-[1-9][0-9]{0,4})?", etag), f"Invalid ETag: {companion}")
                 if "-" in etag:
                     require(int(etag.rsplit("-", 1)[1]) <= 10000, f"Invalid multipart ETag: {companion}")
-                    warnings.append(f"Multipart ETag cannot be rederived without original parts: {name}")
+                    if "sha256" not in metadata:
+                        warnings.append(f"Legacy multipart content has no stored SHA-256: {name}")
                 else:
                     require(digest_file(root / name, "md5") == etag, f"Object MD5 mismatch: {name}")
                 objects += 1
@@ -382,16 +434,19 @@ def inspect_storage(root, entries):
             require(values["delete-marker"] in ("true", "false"), f"Invalid delete marker: {version_path}")
             content = version_path + "/content"
             if values["delete-marker"] == "true":
-                require(content not in entries and not values["etag"] and not values["content-type"] and not values.get("user-metadata"), f"Invalid delete marker data: {version_path}")
+                require(content not in entries and not values["etag"] and not values["content-type"] and not values.get("user-metadata") and not values.get("sha256"), f"Invalid delete marker data: {version_path}")
                 marker_count += 1
             else:
                 require(entries.get(content, {}).get("kind") == "file", f"Missing version content: {version_path}")
+                if "sha256" in values:
+                    require(digest_file(root / content) == values["sha256"], f"Version SHA-256 mismatch: {content}")
                 require(re.fullmatch(r"[0-9a-f]{32}(?:-[1-9][0-9]{0,4})?", values["etag"]), f"Invalid version ETag: {version_path}")
                 if "-" not in values["etag"]:
                     require(digest_file(root / content, "md5") == values["etag"], f"Version MD5 mismatch: {version_path}")
                 else:
                     require(int(values["etag"].rsplit("-", 1)[1]) <= 10000, f"Invalid version multipart ETag: {version_path}")
-                    warnings.append(f"Multipart ETag cannot be rederived without original parts: {version_path}")
+                    if "sha256" not in values:
+                        warnings.append(f"Legacy multipart content has no stored SHA-256: {version_path}")
                 version_count += 1
             identities.add(values["version-id"])
             orders.add(int(values["order"]))
@@ -412,7 +467,8 @@ def inspect_storage(root, entries):
                 require(latest["version-id"] == "null" and latest["order"] == "0"
                         and (root / current).stat().st_mtime_ns // 1_000_000_000 == int(latest["modified"]),
                         f"Unexpected legacy cache for version history: {name}")
-            require(all(values[field] == latest[field] for field in values if field != "user-metadata")
+            require(all(values[field] == latest[field] for field in values if field not in ("user-metadata", "sha256"))
+                    and ("sha256" not in values or "sha256" not in latest or values["sha256"] == latest["sha256"])
                     and json.loads(values.get("user-metadata", "{}")) == json.loads(latest.get("user-metadata", "{}")),
                     f"Current version metadata mismatch: {name}")
             require(digest_file(root / current) == digest_file(root / content), f"Current version content mismatch: {name}")
@@ -581,6 +637,8 @@ def main():
     commands = parser.add_subparsers(dest="command", required=True)
     check = commands.add_parser("check", help="check object/metadata integrity while the server is stopped")
     check.add_argument("--root", required=True)
+    patrol = commands.add_parser("scrub", help="offline bounded-buffer content patrol; report all corrupt payload paths")
+    patrol.add_argument("--root", required=True)
     save = commands.add_parser("backup", help="create a new backup archive outside the data root")
     save.add_argument("--root", required=True)
     save.add_argument("--output", required=True)
@@ -591,7 +649,12 @@ def main():
     arguments = parser.parse_args()
     try:
         require(sys.platform == "linux", "This administration tool currently supports Linux only")
-        if arguments.command == "check":
+        if arguments.command == "scrub":
+            with locked_root(arguments.root) as root:
+                report = scrub(root)
+            print(json.dumps(report, ensure_ascii=False))
+            return 0 if report["ok"] else 1
+        elif arguments.command == "check":
             with locked_root(arguments.root) as root:
                 report = inspect_storage(root, scan(root))
         elif arguments.command == "backup":

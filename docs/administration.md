@@ -34,10 +34,16 @@ Queued webhook events are validated against their filename IDs and JSON envelope
 Unfinished event journals and staged queue entries require server recovery first.
 Version checks validate bucket settings, version records, unique IDs and ordering,
 historical content, and consistency between the latest version and current cache.
-Ordinary object content is checked against its MD5 ETag. A completed multipart
-object's ETag cannot be recomputed without its original parts; this produces a
-warning, while backup SHA-256 still protects its content during transfer.
+New object and version records include SHA-256, including completed multipart
+content. Checks and backups validate it against stored bytes. Legacy single-part
+content retains MD5 ETag checking; legacy multipart content without SHA-256
+produces an explicit warning. Backup archives also carry per-file SHA-256.
 Partially written upload artifacts are preserved and reported as warnings.
+
+Run `python3 scripts/admin.py scrub --root ./data` while stopped for a bounded-buffer
+patrol reporting all detected corrupt payload paths. Scheduling and resource limits
+are described in [inventory and integrity](storage-index.md). The derived SQLite
+inventory is excluded from backups and rebuilt from storage at startup.
 
 Backups include empty buckets, object content and metadata, all historical versions
 and delete markers, versioning settings, bucket policies, bucket CORS rules, creation records,

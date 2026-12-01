@@ -44,39 +44,15 @@ async fn upload_payload_bytes(
 
 ///|
 async fn bucket_usage(config : Config, bucket : String) -> Int64 {
-  if !@fs.exists(objects_dir(config, bucket)) {
-    return 0L
+  inventory_ensure(config)
+  let value = inventory_sql(
+    "SELECT used FROM totals WHERE bucket='" + bucket + "';",
+  ).trim()
+  if value.is_empty() {
+    0L
+  } else {
+    version_number(value.to_owned()).unwrap()
   }
-  recover_bucket(config, bucket)
-  let keys : Map[String, Bool] = Map([])
-  for entry in @fs.readdir(objects_dir(config, bucket), include_hidden=false) {
-    if entry.has_suffix(".object") {
-      keys[storage_key(config, bucket, entry[:entry.length() - 7].to_owned())] = true
-    }
-  }
-  let history = bucket_dir(config, bucket) + "/.versions"
-  if @fs.exists(history) {
-    for entry in @fs.readdir(history, include_hidden=false) {
-      keys[storage_key(config, bucket, entry)] = true
-    }
-  }
-  let mut used = 0L
-  for key, _ in keys {
-    for version in all_key_versions(config, bucket, key) {
-      if !version.marker {
-        used += version.size
-      }
-    }
-  }
-  let uploads = bucket_dir(config, bucket) + "/.uploads"
-  if @fs.exists(uploads) {
-    for identifier in @fs.readdir(uploads, include_hidden=false) {
-      if valid_upload_id(identifier) {
-        used += upload_payload_bytes(config, bucket, identifier)
-      }
-    }
-  }
-  used
 }
 
 ///|
