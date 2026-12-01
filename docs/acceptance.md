@@ -1,5 +1,9 @@
 # Delivery acceptance
 
+The newer [P0 acceptance record](p0-acceptance.md) covers source `584cea4`,
+including indexed inventory, content patrol and expanded client compatibility.
+The release checkpoint below is retained for the earlier rc1 delivery.
+
 **The v0.1.2 source with the rc1 toolchain passed delivery acceptance on 2026-11-27.**
 The current Linux x86-64 machine is the delivery acceptance environment.
 The accepted source is `7e90110899e8de47c332f1ffcb28ca425d5cacf7`.

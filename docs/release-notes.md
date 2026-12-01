@@ -9,7 +9,8 @@
 - Transactional content SHA-256, offline `admin.py scrub`, corruption reports
   and resource-limited scheduling examples. See [storage details](storage-index.md).
 - External selection expands to 50 Ceph cases and eight SDK suites. Existing
-  acceptance records describe the earlier release; new runs identify this source.
+  release records remain available; the new [P0 acceptance](p0-acceptance.md)
+  verifies source `584cea4` and its matching deployment bundle.
 
 ## Delivery toolchain update
 

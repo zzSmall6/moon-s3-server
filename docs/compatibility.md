@@ -104,6 +104,10 @@ The local TLS regression uses a temporary self-signed certificate and
 
 ## Acceptance results
 
+The [P0 acceptance record](p0-acceptance.md) verifies the expanded 50-case Ceph
+selection and eight SDK suites on source `584cea4`, including V1 listing and
+UploadPartCopy. The following checkpoint describes the earlier release.
+
 Verified for v0.1.2 source `7e90110` with `moonc v1.0.0-rc1` on Linux x86-64; see the
 [delivery acceptance record](acceptance.md) for reports:
 
