@@ -22,6 +22,8 @@ Custom `x-amz-meta-*` values are validated and preserved in current metadata,
 historical version records and multipart initiation manifests. Use the matching
 admin version for the optional `user-metadata` storage field; older tools
 reject these extended records. See [custom metadata](metadata.md).
+Object tags are also validated and preserved in metadata, versions and upload
+manifests. Use matching tools for the optional `tags` field; see [tagging](tagging.md).
 Keys over 117 UTF-8 bytes use SHA-256 filenames with original UTF-8 mappings
 under each bucket's `.keys` directory; shorter keys retain their legacy hex
 filenames. Checks and backups validate and preserve these mappings. Keys support

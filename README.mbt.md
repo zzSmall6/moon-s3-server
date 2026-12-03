@@ -10,7 +10,7 @@ path-style URLs.
 
 - Bucket/object CRUD, batch delete, indexed ListObjects V1/V2, Range and conditional requests.
 - SigV4, presigned URLs, multiple access keys and per-key bucket permissions.
-- Resumable multipart uploads, UploadPartCopy, versioning, server-side copy and custom metadata.
+- Resumable multipart uploads, UploadPartCopy, versioning, server-side copy, metadata and [object tags](docs/tagging.md).
 - Bucket payload quotas, bounded disk staging and a configurable free-space reserve.
 - Bucket CORS, restricted public-read policies and durable event webhooks.
 - Transaction recovery, SHA-256 integrity patrol, offline backup/restore, CLI and Web console.

@@ -7,6 +7,7 @@ struct ObjectVersion {
   etag : String
   content_type : String
   user_metadata : String
+  tags : String
   sha256 : String
   modified : Int64
   size : Int64
@@ -99,7 +100,7 @@ async fn object_versions(
         }
         if ![
             "version-id", "order", "delete-marker", "etag", "content-type", "modified",
-            "user-metadata", "sha256",
+            "user-metadata", "sha256", "tags",
           ].contains(name) ||
           fields.contains(name) {
           raise Failure("Invalid or duplicate version field: \{record}")
@@ -108,7 +109,8 @@ async fn object_versions(
       }
       if fields.length() -
         (if fields.contains("user-metadata") { 1 } else { 0 }) -
-        (if fields.contains("sha256") { 1 } else { 0 }) !=
+        (if fields.contains("sha256") { 1 } else { 0 }) -
+        (if fields.contains("tags") { 1 } else { 0 }) !=
         6 {
         raise Failure("Incomplete version record: \{record}")
       }
@@ -126,6 +128,7 @@ async fn object_versions(
       let etag = meta_value(text, "etag")
       let content_type = meta_value(text, "content-type")
       let user_metadata = stored_user_metadata(record)
+      let tags = stored_tags(record)
       let sha256 = stored_checksum(text)
       if (
           marker == "true" &&
@@ -134,6 +137,7 @@ async fn object_versions(
             !etag.is_empty() ||
             !content_type.is_empty() ||
             !user_metadata.is_empty() ||
+            !tags.is_empty() ||
             !sha256.is_empty()
           )
         ) ||
@@ -153,6 +157,7 @@ async fn object_versions(
         etag,
         content_type,
         user_metadata,
+        tags,
         sha256,
         size,
       })
@@ -182,6 +187,7 @@ async fn legacy_version(
     etag,
     content_type,
     user_metadata,
+    tags: stored_tags(meta_file(config, bucket, key)),
     sha256: stored_checksum(read_text(meta_file(config, bucket, key))),
     modified: file_modified(path),
     size: @fs.file_size(path),
@@ -265,6 +271,7 @@ fn version_record(version : ObjectVersion) -> String {
   version.modified.to_string() +
   "\n" +
   user_metadata_record(version.user_metadata) +
+  tags_record(version.tags) +
   checksum_record(version.sha256)
 }
 
@@ -324,6 +331,7 @@ async fn refresh_current_version(
       version.id +
       "\n" +
       user_metadata_record(version.user_metadata) +
+      tags_record(version.tags) +
       checksum_record(version.sha256),
       sync=Full,
     )
@@ -374,6 +382,7 @@ async fn commit_version(
   etag : String,
   content_type : String,
   user_metadata~ : String = "",
+  tags~ : String = "",
   marker~ : Bool = false,
   upload_id? : String,
   event_name~ : String = "ObjectCreated:Put",
@@ -415,6 +424,7 @@ async fn commit_version(
     etag,
     content_type,
     user_metadata,
+    tags,
     sha256: if marker {
       ""
     } else {

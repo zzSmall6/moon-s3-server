@@ -370,6 +370,7 @@ async fn put_object(
         etag,
         content_type,
         user_metadata=request_user_metadata(request).unwrap(),
+        tags=request_tags(request).unwrap(),
       ),
     )
   } catch {
@@ -452,6 +453,9 @@ async fn get_object(
   let file = snapshot.file
   let etag = snapshot.etag
   let content_type = snapshot.content_type
+  if snapshot.tag_count > 0 {
+    conn.operation_headers[@http.CaseInsensitiveString("x-amz-tagging-count")] = snapshot.tag_count.to_string()
+  }
   for name, value in user_metadata_values(snapshot.user_metadata) {
     conn.operation_headers[@http.CaseInsensitiveString("x-amz-meta-" + name)] = value
   }
@@ -1094,6 +1098,47 @@ async fn handle_request(
     return
   }
   let metadata = request_user_metadata(request)
+  let tagging = request_tags(request)
+  let has_tag_headers = request.headers.contains(
+      @http.CaseInsensitiveString("x-amz-tagging"),
+    ) ||
+    request.headers.contains(
+      @http.CaseInsensitiveString("x-amz-tagging-directive"),
+    )
+  let copy = request.headers.contains(
+    @http.CaseInsensitiveString("x-amz-copy-source"),
+  )
+  if has_tag_headers && !copy_source_authorized(config, request) {
+    send_error(
+      conn,
+      403,
+      "AccessDenied",
+      "Tagging headers must be signed.",
+      config.cors_origin,
+    )
+    return
+  }
+  if tagging is None ||
+    (
+      has_tag_headers &&
+      (
+        !user_metadata_operation(request, raw_path, params) ||
+        @core.query_value(params, "tagging") is Some(_) ||
+        (
+          !copy &&
+          !header(request.headers, "x-amz-tagging-directive").is_empty()
+        )
+      )
+    ) {
+    send_error(
+      conn,
+      400,
+      "InvalidTag",
+      "Invalid tags or tagging header operation.",
+      config.cors_origin,
+    )
+    return
+  }
   if metadata is Some(value) &&
     !value.is_empty() &&
     !user_metadata_operation(request, raw_path, params) {
@@ -1215,7 +1260,9 @@ async fn handle_request(
   }
   let (bucket, key) = @core.split_bucket_key(raw_path)
   let multipart = is_multipart_request(params)
-  let locked = multipart || !(request.meth is Get && key is Some(_))
+  let locked = multipart ||
+    @core.query_value(params, "tagging") is Some(_) ||
+    !(request.meth is Get && key is Some(_))
   if locked {
     config.mutation_lock.acquire()
   }
@@ -1224,6 +1271,7 @@ async fn handle_request(
     params.any(param => {
       [
         "cors", "versioning", "versions", "versionId", "policy", "location", "delete",
+        "tagging",
       ].contains(param.name)
     }) {
     send_error(
@@ -1277,6 +1325,33 @@ async fn handle_request(
           "Object keys must contain 1-1024 UTF-8 bytes.",
           config.cors_origin,
         )
+        return
+      }
+      if @core.query_value(params, "tagging") is Some(_) {
+        if params.any(param => {
+            !["tagging", "versionId", "x-id"].contains(param.name) &&
+            !param.name.has_prefix("X-Amz-")
+          }) ||
+          params.filter(param => param.name == "tagging").length() != 1 ||
+          params.filter(param => param.name == "versionId").length() > 1 ||
+          (
+            @core.query_value(params, "versionId") is Some(id) &&
+            !valid_version_id(id)
+          ) {
+          send_error(
+            conn,
+            400,
+            "InvalidRequest",
+            "Conflicting tagging parameters.",
+            config.cors_origin,
+          )
+          return
+        }
+        handle_object_tags(
+          config, request, name, key, params, request_body, conn,
+        ) catch {
+          error => storage_error(config, conn, error)
+        }
         return
       }
       if (request.meth is Put || request.meth is Post || request.meth is Delete) &&

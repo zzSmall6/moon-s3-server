@@ -10,7 +10,7 @@ New client versions need a new acceptance run.
 
 | Tool | Version / identity | Accepted workflow |
 | --- | --- | --- |
-| Python SDK | botocore 1.44.0, boto3 1.44.0 | Eight SDK suites; 100 MiB multipart SHA-256 round trip |
+| Python SDK | botocore 1.44.0, boto3 1.44.0 | Nine SDK suites; 100 MiB multipart SHA-256 round trip |
 | AWS CLI | 2.22.35, official Linux x86-64 archive | Bucket CRUD, file upload/download, ListObjectsV2, copy, presign, multipart completion, batch delete |
 | MinIO `mc` | RELEASE.2025-04-16T18-13-26Z, commit `b00526b153a31b36767991a4f5ce2cced435ee8e` | TLS: `mb`, `cp --disable-multipart`, `cat`, `stat`, recursive `ls`, server-side copy, individual `rm`, `rb` |
 | Ceph `s3-tests` | commit `5b3987116eca0b4b8fa57d6b10f3db57bab196b6` | 50 original selected cases in `s3tests/functional/test_s3.py` |
@@ -66,8 +66,8 @@ This configuration provides no evidence of IAM compatibility.
 | Authentication | SigV4 header and presigned GET/HEAD/PUT | Path-style; no SigV2, STS, AWS chunk signatures or signed trailers |
 | Buckets | Create, list, head, delete; `GET ?location` | One local region: location is empty (`us-east-1`); no region provisioning or redirects |
 | Listing | ListObjects V1/V2, prefix, delimiter, pagination, URL encoding; V1 marker and V2 cursor/start-after | V1 includes owner; V2 `fetch-owner=true` returns the service owner `moonbit`; tokens do not provide a snapshot |
-| Objects | PUT/GET/HEAD/DELETE, ETag, Content-Type, custom metadata, one Range, read/write conditions | Metadata limited to 2 KiB of printable ASCII key/value data; no tags, ACL, storage classes, encryption or response overrides |
-| Copy | CopyObject and UploadPartCopy, source conditions and version selection; CopyObject COPY/REPLACE metadata | CopyObject and copied part limit 5 GiB; part range must be explicit `bytes=first-last` or omitted; no tags |
+| Objects | PUT/GET/HEAD/DELETE, ETag, Content-Type, custom metadata, object tags, one Range, read/write conditions | Metadata limited to 2 KiB ASCII; tags limited to ten pairs with the [documented text/XML profile](tagging.md); no ACL, storage classes, encryption or response overrides |
+| Copy | CopyObject and UploadPartCopy, source conditions/version selection; CopyObject COPY/REPLACE metadata and tags independently | CopyObject and copied part limit 5 GiB; part range must be explicit `bytes=first-last` or omitted; UploadPartCopy does not alter destination tags |
 | Multipart | Initiate, upload/list parts, list uploads, complete, abort, startup recovery, expiration | 1–10000 parts; 5 MiB minimum except last; parts must fit request and shared staging limits |
 | Batch delete | `POST /bucket?delete`, 1–1000 keys, optional VersionId, Quiet, per-key errors | At most 1 MiB XML; no conditional object fields, MFA, object-lock retention or batch-wide conditions |
 | Integrity | Content-MD5 and request CRC32 verification | Optional read checksum mode accepted without response checksum fields; other algorithms/trailers rejected |

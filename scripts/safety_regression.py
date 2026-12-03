@@ -62,7 +62,7 @@ def storage_safety(directory):
         path = "/safety-bucket/original"
         original = b"original"
         assert call("PUT", path, original)[0] == 200
-        for parameter in ["tagging", "acl", "retention", "legal-hold", "torrent", "unknown"]:
+        for parameter in ["acl", "retention", "legal-hold", "torrent", "unknown"]:
             for method in ["GET", "PUT", "DELETE"]:
                 error(call(method, path + "?" + parameter, b"<Tagging/>" if method == "PUT" else b""),
                       501, "NotImplemented")
@@ -72,7 +72,7 @@ def storage_safety(directory):
                         {"x-amz-server-side-encryption": "aws:kms"},
                         {"x-amz-server-side-encryption-customer-algorithm": "AES256"},
                         {"x-amz-acl": "public-read"},
-                        {"x-amz-checksum-sha256": "invalid"}, {"x-amz-tagging": "a=b"}]:
+                        {"x-amz-checksum-sha256": "invalid"}]:
             error(call("PUT", path, b"replacement", headers), 501, "NotImplemented")
             assert call("GET", path)[2] == original
         error(call("PUT", path, b"bad", {"content-md5": "AAAAAAAAAAAAAAAAAAAAAA=="}), 400, "BadDigest")

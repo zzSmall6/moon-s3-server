@@ -21,6 +21,7 @@ fn RequestBody::new(
   let streaming = request.meth is Put &&
     bucket is Some(_) &&
     key is Some(_) &&
+    @core.query_value(params, "tagging") is None &&
     !request.headers.contains(@http.CaseInsensitiveString("x-amz-copy-source")) &&
     !unsupported_query(params) &&
     valid_operation_query(request, params)

@@ -61,7 +61,9 @@ fn copy_source_authorized(config : Config, request : @http.Request) -> Bool {
     if (
         name.has_prefix("x-amz-copy-") ||
         name.has_prefix("x-amz-meta-") ||
-        name == "x-amz-metadata-directive"
+        name == "x-amz-metadata-directive" ||
+        name == "x-amz-tagging" ||
+        name == "x-amz-tagging-directive"
       ) &&
       !names.any(signed => signed == name) {
       return false
@@ -117,6 +119,20 @@ async fn copy_object(
       return
     }
   }
+  let tag_directive = match header(request.headers, "x-amz-tagging-directive") {
+    "" | "COPY" => "COPY"
+    "REPLACE" => "REPLACE"
+    _ => {
+      send_error(
+        conn,
+        400,
+        "InvalidArgument",
+        "Tagging directive must be COPY or REPLACE.",
+        config.cors_origin,
+      )
+      return
+    }
+  }
   if !body.is_empty() {
     send_error(
       conn,
@@ -130,8 +146,6 @@ async fn copy_object(
   for name, _ in request.headers {
     let name = name.to_string().to_lower()
     if name == "x-amz-copy-source-range" ||
-      name == "x-amz-tagging" ||
-      name == "x-amz-tagging-directive" ||
       name == "x-amz-acl" ||
       name.has_prefix("x-amz-grant-") ||
       name == "x-amz-checksum-algorithm" ||
@@ -247,12 +261,13 @@ async fn copy_object(
   if bucket == source_bucket &&
     key == source_key &&
     directive == "COPY" &&
+    tag_directive == "COPY" &&
     source_version is None {
     send_error(
       conn,
       400,
       "InvalidRequest",
-      "Copying an object onto itself requires REPLACE metadata.",
+      "Copying an object onto itself requires REPLACE metadata or tags.",
       config.cors_origin,
     )
     return
@@ -292,6 +307,11 @@ async fn copy_object(
       key,
       etag,
       content_type,
+      tags=if tag_directive == "COPY" {
+        selected.tags
+      } else {
+        request_tags(request).unwrap()
+      },
       user_metadata=if directive == "COPY" {
         selected.user_metadata
       } else {

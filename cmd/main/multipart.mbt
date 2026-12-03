@@ -4,6 +4,7 @@ struct MultipartUpload {
   key : String
   content_type : String
   user_metadata : String
+  tags : String
   initiated : Int64
 }
 
@@ -54,6 +55,7 @@ async fn load_upload(
     key,
     initiated,
     content_type: meta_value(text, "content-type"),
+    tags: stored_tags(upload_dir(config, bucket, id) + "/manifest"),
     user_metadata: stored_user_metadata(
       upload_dir(config, bucket, id) + "/manifest",
     ),
@@ -161,7 +163,8 @@ async fn initiate_upload(
     "\ninitiated=" +
     (@env.now() / 1000UL).to_string() +
     "\n" +
-    user_metadata_record(request_user_metadata(request).unwrap()),
+    user_metadata_record(request_user_metadata(request).unwrap()) +
+    tags_record(request_tags(request).unwrap()),
     sync=Full,
   )
   send_xml(
@@ -448,6 +451,7 @@ async fn complete_upload(
     etag,
     upload.content_type,
     user_metadata=upload.user_metadata,
+    tags=upload.tags,
     upload_id=upload.id,
     event_name="ObjectCreated:CompleteMultipartUpload",
   )

@@ -123,11 +123,19 @@ def fields(path, expected, optional=()):
         if not line:
             continue
         name, separator, value = line.partition("=")
-        require(separator and name in (*expected, *optional, "user-metadata", "sha256") and name not in values, f"Invalid metadata: {path.name}")
+        require(separator and name in (*expected, *optional, "user-metadata", "sha256", "tags") and name not in values, f"Invalid metadata: {path.name}")
         values[name] = value
     require(set(expected) <= set(values), f"Missing metadata fields: {path.name}")
     if "sha256" in values:
         require(re.fullmatch(r"[0-9a-f]{64}", values["sha256"]), f"Invalid SHA-256: {path}")
+    if "tags" in values:
+        tags = json.loads(values["tags"], object_pairs_hook=unique_json)
+        require(isinstance(tags, dict) and len(tags) <= 10, f"Invalid tags: {path}")
+        for key, value in tags.items():
+            require(isinstance(value, str) and 1 <= len(key.encode("utf-16-le")) // 2 <= 128
+                    and len(value.encode("utf-16-le")) // 2 <= 256 and not key.lower().startswith("aws:")
+                    and all(ord(character) >= 32 and ord(character) not in (127, 65534, 65535) for character in key + value),
+                    f"Invalid tag field: {path}")
     if "user-metadata" in values:
         metadata = json.loads(values["user-metadata"], object_pairs_hook=unique_json)
         require(isinstance(metadata, dict), "Invalid user metadata record")
@@ -434,7 +442,7 @@ def inspect_storage(root, entries):
             require(values["delete-marker"] in ("true", "false"), f"Invalid delete marker: {version_path}")
             content = version_path + "/content"
             if values["delete-marker"] == "true":
-                require(content not in entries and not values["etag"] and not values["content-type"] and not values.get("user-metadata") and not values.get("sha256"), f"Invalid delete marker data: {version_path}")
+                require(content not in entries and not values["etag"] and not values["content-type"] and not values.get("user-metadata") and not values.get("sha256") and not values.get("tags"), f"Invalid delete marker data: {version_path}")
                 marker_count += 1
             else:
                 require(entries.get(content, {}).get("kind") == "file", f"Missing version content: {version_path}")
@@ -467,7 +475,8 @@ def inspect_storage(root, entries):
                 require(latest["version-id"] == "null" and latest["order"] == "0"
                         and (root / current).stat().st_mtime_ns // 1_000_000_000 == int(latest["modified"]),
                         f"Unexpected legacy cache for version history: {name}")
-            require(all(values[field] == latest[field] for field in values if field not in ("user-metadata", "sha256"))
+            require(all(values[field] == latest[field] for field in values if field not in ("user-metadata", "sha256", "tags"))
+                    and json.loads(values.get("tags", "{}")) == json.loads(latest.get("tags", "{}"))
                     and ("sha256" not in values or "sha256" not in latest or values["sha256"] == latest["sha256"])
                     and json.loads(values.get("user-metadata", "{}")) == json.loads(latest.get("user-metadata", "{}")),
                     f"Current version metadata mismatch: {name}")

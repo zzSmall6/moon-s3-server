@@ -7,8 +7,8 @@ import sys
 
 
 PROJECT = pathlib.Path(__file__).resolve().parents[1]
-SUITES = "auth credentials permissions quota list object metadata presigned multipart storage copy p0 admin cors version policy event cli console operations safety delete streaming disk".split()
-SDK_SUITES = "presigned copy multipart cors version policy metadata p0".split()
+SUITES = "auth credentials permissions quota list object metadata tags presigned multipart storage copy p0 admin cors version policy event cli console operations safety delete streaming disk".split()
+SDK_SUITES = "presigned copy multipart cors version policy metadata p0 tags".split()
 
 
 def main():

@@ -1,5 +1,14 @@
 # v0.1.3
 
+## Unreleased object tagging
+
+- Get/Put/DeleteObjectTagging with version isolation and journal recovery.
+- Signed tags on PUT/multipart initiation; independent COPY/REPLACE tag rules
+  on CopyObject. Tags survive offline backup/restore and do not change payload
+  quotas, ETag or version identity. See [limits and examples](tagging.md).
+- The new small-fixture suite adds SDK and metadata-publication failure tests.
+  Earlier release and P0 reports identify their original source commits.
+
 ## Unreleased P0 improvements
 
 - UploadPartCopy with bounded buffers, source conditions/version selection,

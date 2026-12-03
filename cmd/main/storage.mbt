@@ -5,6 +5,7 @@ enum StorageTransaction {
   RemoveObject
   PublishVersion(String, String?)
   RemoveVersion(String)
+  SetObjectTags(String, String)
 }
 
 ///|
@@ -33,6 +34,15 @@ fn parse_transaction(text : String) -> StorageTransaction? {
     return Some(RemoveObject)
   }
   let lines = text.split("\n").to_array()
+  if lines.length() == 4 &&
+    lines[0] == "tags" &&
+    valid_version_id(lines[1].to_owned()) &&
+    lines[3] == "" {
+    let tags = tags_json(tags_values(lines[2].to_owned())) catch {
+      _ => return None
+    }
+    return Some(SetObjectTags(lines[1].to_owned(), tags))
+  }
   if lines.length() == 3 &&
     lines[0] == "remove-version" &&
     lines[2] == "" &&
@@ -92,6 +102,8 @@ async fn recover_object(config : Config, bucket : String, key : String) -> Unit 
   let inventory_valid = config.inventory_valid
   config.inventory_valid = false
   match transaction {
+    SetObjectTags(id, tags) =>
+      apply_tags_transaction(config, bucket, key, id, tags)
     PublishVersion(storage, _) =>
       apply_version_transaction(config, bucket, key, storage, remove=false)
     RemoveVersion(storage) =>
@@ -188,6 +200,7 @@ async fn commit_object(
   etag : String,
   content_type : String,
   user_metadata~ : String = "",
+  tags~ : String = "",
   upload_id? : String,
   event_name~ : String = "ObjectCreated:Put",
 ) -> String? {
@@ -200,6 +213,7 @@ async fn commit_object(
         etag,
         content_type,
         user_metadata~,
+        tags~,
         upload_id?,
         event_name~,
       ),
@@ -213,6 +227,7 @@ async fn commit_object(
     content_type +
     "\n" +
     user_metadata_record(user_metadata) +
+    tags_record(tags) +
     checksum_record(
       content_sha256(object_file(config, bucket, key) + ".pending"),
     ),
@@ -276,6 +291,8 @@ async fn recover_bucket(config : Config, bucket : String) -> Unit {
       abandoned.push(directory + "/" + entry)
     } else if entry.has_suffix(".object.event.pending") {
       abandoned.push(directory + "/" + entry)
+    } else if entry.has_suffix(".meta.tags.tmp") {
+      abandoned.push(directory + "/" + entry)
     }
   }
   for path in abandoned {
@@ -284,6 +301,7 @@ async fn recover_bucket(config : Config, bucket : String) -> Unit {
   for entry in @fs.readdir(directory, include_hidden=false) {
     if entry.has_suffix(".meta") {
       ignore(stored_user_metadata(directory + "/" + entry))
+      ignore(stored_tags(directory + "/" + entry))
       ignore(stored_checksum(read_text(directory + "/" + entry)))
     }
   }
@@ -292,6 +310,7 @@ async fn recover_bucket(config : Config, bucket : String) -> Unit {
     for id in @fs.readdir(uploads, include_hidden=false) {
       if valid_upload_id(id) && @fs.exists(uploads + "/" + id + "/manifest") {
         ignore(stored_user_metadata(uploads + "/" + id + "/manifest"))
+        ignore(stored_tags(uploads + "/" + id + "/manifest"))
       }
     }
   }
@@ -310,6 +329,15 @@ async fn recover_bucket(config : Config, bucket : String) -> Unit {
         @fs.rmdir(pending, recursive=true)
       }
       let versions = object_versions(config, bucket, key)
+      for version in versions {
+        @fs.remove(
+          version_dir(config, bucket, key) +
+          "/" +
+          version.storage +
+          "/record.tags.tmp",
+          allow_missing=true,
+        )
+      }
       if versions.filter(version => version.id == "null").length() > 1 {
         raise Failure("Duplicate null version without a recovery journal")
       }

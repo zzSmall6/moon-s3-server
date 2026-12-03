@@ -4,6 +4,7 @@ struct ObjectSnapshot {
   etag : String
   content_type : String
   user_metadata : String
+  tag_count : Int32
   modified : Int64
 }
 
@@ -103,6 +104,7 @@ async fn open_versioned_read(
     etag: version.etag,
     content_type: version.content_type,
     user_metadata: version.user_metadata,
+    tag_count: tags_values(version.tags).length(),
     modified: version.modified,
   })
 }

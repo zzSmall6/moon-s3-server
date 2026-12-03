@@ -70,11 +70,11 @@ fn unsupported_query(params : Array[@core.QueryParam]) -> Bool {
   params.any(param => {
     ![
       "cors", "versioning", "versions", "versionId", "policy", "location", "delete",
-      "uploads", "uploadId", "partNumber", "list-type", "prefix", "delimiter", "start-after",
-      "continuation-token", "marker", "encoding-type", "max-keys", "fetch-owner",
-      "max-parts", "part-number-marker", "max-uploads", "key-marker", "version-id-marker",
-      "upload-id-marker", "X-Amz-Algorithm", "X-Amz-Credential", "X-Amz-Date", "X-Amz-Expires",
-      "X-Amz-SignedHeaders", "X-Amz-Signature", "x-id",
+      "tagging", "uploads", "uploadId", "partNumber", "list-type", "prefix", "delimiter",
+      "start-after", "continuation-token", "marker", "encoding-type", "max-keys",
+      "fetch-owner", "max-parts", "part-number-marker", "max-uploads", "key-marker",
+      "version-id-marker", "upload-id-marker", "X-Amz-Algorithm", "X-Amz-Credential",
+      "X-Amz-Date", "X-Amz-Expires", "X-Amz-SignedHeaders", "X-Amz-Signature", "x-id",
     ].contains(param.name)
   })
 }
@@ -101,8 +101,6 @@ fn unsupported_headers(request : @http.Request) -> Bool {
     name == "x-amz-acl" ||
     name.has_prefix("x-amz-grant-") ||
     name.has_prefix("x-amz-object-lock-") ||
-    name == "x-amz-tagging" ||
-    name == "x-amz-tagging-directive" ||
     name == "x-amz-storage-class" ||
     name == "x-amz-trailer" ||
     name == "x-amz-decoded-content-length" ||
@@ -117,7 +115,9 @@ fn valid_operation_query(
   params : Array[@core.QueryParam],
 ) -> Bool {
   let mut allowed : Array[String] = []
-  if params.any(param => {
+  if @core.query_value(params, "tagging") is Some(_) {
+    allowed = ["tagging", "versionId"]
+  } else if params.any(param => {
       ["cors", "policy", "versioning", "location", "delete"].contains(
         param.name,
       )
