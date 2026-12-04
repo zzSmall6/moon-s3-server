@@ -210,6 +210,7 @@ pub fn xml_escape(value : StringView) -> String {
   .replace_all(old=">", new="&gt;")
   .replace_all(old="\"", new="&quot;")
   .replace_all(old="'", new="&apos;")
+  .replace_all(old="\r", new="&#13;")
 }
 
 ///|

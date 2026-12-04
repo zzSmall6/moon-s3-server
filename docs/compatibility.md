@@ -65,7 +65,7 @@ This configuration provides no evidence of IAM compatibility.
 | --- | --- | --- |
 | Authentication | SigV4 header and presigned GET/HEAD/PUT | Path-style; no SigV2, STS, AWS chunk signatures or signed trailers |
 | Buckets | Create, list, head, delete; `GET ?location` | One local region: location is empty (`us-east-1`); no region provisioning or redirects |
-| Listing | ListObjects V1/V2, prefix, delimiter, pagination, URL encoding; V1 marker and V2 cursor/start-after | V1 includes owner; V2 `fetch-owner=true` returns the service owner `moonbit`; tokens do not provide a snapshot |
+| Listing | ListObjects V1/V2, prefix, delimiter, pagination, URL encoding; V1 marker and V2 cursor/start-after | XML character references preserve carriage returns in keys and markers; use `encoding-type=url` for characters XML 1.0 cannot represent. V1 includes owner; V2 `fetch-owner=true` returns the service owner `moonbit`; tokens do not provide a snapshot |
 | Objects | PUT/GET/HEAD/DELETE, ETag, Content-Type, custom metadata, object tags, one Range, read/write conditions | Metadata limited to 2 KiB ASCII; tags limited to ten pairs with the [documented text/XML profile](tagging.md); no ACL, storage classes, encryption or response overrides |
 | Copy | CopyObject and UploadPartCopy, source conditions/version selection; CopyObject COPY/REPLACE metadata and tags independently | CopyObject and copied part limit 5 GiB; part range must be explicit `bytes=first-last` or omitted; UploadPartCopy does not alter destination tags |
 | Multipart | Initiate, upload/list parts, list uploads, complete, abort, startup recovery, expiration | 1–10000 parts; 5 MiB minimum except last; parts must fit request and shared staging limits |

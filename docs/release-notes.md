@@ -1,6 +1,15 @@
-# v0.1.3
+# v0.1.4
 
-## Unreleased object tagging
+## Object-key identity fix
+
+- Escape carriage returns as XML character references so distinct CR, LF and
+  CRLF keys remain distinct after standard XML parsing, including list markers.
+- Small-fixture regressions cover V1/V2 and version pagination followed by GET
+  of distinct payloads using Botocore 1.44.0, with URL encoding and plain XML.
+- Earlier acceptance records describe their recorded revisions. This fix still
+  requires renewed delivery acceptance; publication is not acceptance approval.
+
+## Object tagging
 
 - Get/Put/DeleteObjectTagging with version isolation and journal recovery.
 - Signed tags on PUT/multipart initiation; independent COPY/REPLACE tag rules
@@ -9,7 +18,7 @@
 - The new small-fixture suite adds SDK and metadata-publication failure tests.
   Earlier release and P0 reports identify their original source commits.
 
-## Unreleased P0 improvements
+## P0 improvements
 
 - UploadPartCopy with bounded buffers, source conditions/version selection,
   destination quota and disk admission; ListObjects V1 marker pagination.
@@ -23,7 +32,7 @@
 
 ## Delivery toolchain update
 
-This release pins `moonc v1.0.0-rc1+3c0520448`, satisfying the
+Version 0.1.3 pinned `moonc v1.0.0-rc1+3c0520448`, satisfying the
 `moonc >= 1.0.0-rc1` delivery requirement. Run `bash scripts/smoke.sh` for
 the self-contained runnable example. The package includes the updated README
 and [delivery acceptance records](acceptance.md). The only runtime source
@@ -47,7 +56,7 @@ Stop the server and verify an offline backup before upgrading. Retain matching
 server and admin tools: older versions cannot safely handle every current
 storage layout or metadata record. See [administration](administration.md).
 
-This version passed [single-machine delivery acceptance](acceptance.md). Compatibility is
+Earlier [single-machine delivery acceptance records](acceptance.md) identify their source revisions. Compatibility is
 the [documented S3 subset](compatibility.md), without general IAM/ACL,
 encryption, distributed storage or online backup. Quotas count retained payload,
 not physical allocation; startup rebuilds and deep per-key histories still incur scans.

@@ -44,6 +44,5 @@ key's version history or upload's parts. Version listing and upload listing keep
 their directory-based implementations. Legacy multipart objects without a stored
 checksum remain explicitly unverified. See [storage details](storage-index.md).
 
-These additions are committed source, newer than the published Mooncakes
-`0.1.3` package. Use the source revision or matching workflow bundle above to
-review this P0 delivery; a new registry release is a separate publication step.
+These additions are included in Mooncakes `0.1.4`. The evidence above records
+the original P0 source revision; it does not certify later changes.

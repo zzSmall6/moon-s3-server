@@ -48,6 +48,8 @@ test "S3 query canonicalization preserves literal and encoded plus signs" {
 ///|
 test "XML output escapes user-controlled values" {
   assert_eq(xml_escape("a&b<c>\"d\""), "a&amp;b&lt;c&gt;&quot;d&quot;")
+  assert_eq(xml_escape("a\rb\r\nc\nd\te"), "a&#13;b&#13;\nc\nd\te")
+  assert_eq(xml_escape("a&#13;b"), "a&amp;#13;b")
 }
 
 ///|

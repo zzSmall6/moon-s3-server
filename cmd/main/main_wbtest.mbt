@@ -81,6 +81,10 @@ test "list URL encoding protects XML control characters and preserves slashes" {
     "%E7%9B%AE%E5%BD%95/a%2Bb%20%26%01.txt",
   )
   assert_eq(list_xml_value("a&b<c>", false), "a&amp;b&lt;c&gt;")
+  assert_eq(list_xml_value("a\rb", false), "a&#13;b")
+  assert_eq(list_xml_value("a\nb", false), "a\nb")
+  assert_eq(list_xml_value("a\rb", true), "a%0Db")
+  assert_eq(list_xml_value("a%0Db", true), "a%250Db")
 }
 
 ///|
