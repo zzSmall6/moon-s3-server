@@ -4,6 +4,8 @@ struct ObjectSnapshot {
   etag : String
   content_type : String
   user_metadata : String
+  http_metadata : ObjectHttpMetadata
+  sha256 : String
   tag_count : Int32
   modified : Int64
 }
@@ -23,17 +25,9 @@ async fn open_versioned_read(
   defer (if locked { config.mutation_lock.release() })
   let (raw_path, query_text) = @core.split_raw_path(request.path)
   let params = @core.query_pairs(query_text)
-  if public_read_candidate(config, request, raw_path, params) {
-    let allowed = match load_bucket_policy(config, bucket) {
-      Some(policy) =>
-        if @core.query_value(params, "versionId") is Some(_) {
-          policy.historical
-        } else {
-          policy.current
-        }
-      None => false
-    }
-    if !allowed {
+  let public_read = public_read_candidate(config, request, raw_path, params)
+  if !@fs.exists(objects_dir(config, bucket)) {
+    if public_read {
       send_error(
         conn,
         403,
@@ -41,8 +35,16 @@ async fn open_versioned_read(
         "Anonymous access is not permitted for this object.",
         config.cors_origin,
       )
-      return None
+    } else {
+      send_error(
+        conn,
+        404,
+        "NoSuchBucket",
+        "The bucket does not exist.",
+        config.cors_origin,
+      )
     }
+    return None
   }
   recover_object(config, bucket, key)
   let selected = @core.query_value(params, "versionId")
@@ -52,6 +54,27 @@ async fn open_versioned_read(
     Some(id) => versions.filter(version => version.id == id)
   }
   if candidates.is_empty() {
+    if public_read {
+      let allowed = match load_bucket_policy(config, bucket) {
+        Some(policy) =>
+          if selected is Some(_) {
+            policy.historical
+          } else {
+            policy.current
+          }
+        None => false
+      }
+      if !allowed {
+        send_error(
+          conn,
+          403,
+          "AccessDenied",
+          "Anonymous access is not permitted for this object.",
+          config.cors_origin,
+        )
+        return None
+      }
+    }
     send_error(
       conn,
       404,
@@ -66,6 +89,27 @@ async fn open_versioned_read(
     return None
   }
   let version = candidates[0]
+  if public_read {
+    let policy_allowed = match load_bucket_policy(config, bucket) {
+      Some(policy) =>
+        if selected is Some(_) {
+          policy.historical
+        } else {
+          policy.current
+        }
+      None => false
+    }
+    if !policy_allowed && !acl_value_public_read(version.acl) {
+      send_error(
+        conn,
+        403,
+        "AccessDenied",
+        "Anonymous access is not permitted for this object.",
+        config.cors_origin,
+      )
+      return None
+    }
+  }
   if selected is Some(_) ||
     !version.storage.is_empty() ||
     versioning_status(config, bucket) != "" {
@@ -104,6 +148,8 @@ async fn open_versioned_read(
     etag: version.etag,
     content_type: version.content_type,
     user_metadata: version.user_metadata,
+    http_metadata: version.http_metadata,
+    sha256: version.sha256,
     tag_count: tags_values(version.tags).length(),
     modified: version.modified,
   })

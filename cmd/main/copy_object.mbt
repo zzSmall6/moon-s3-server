@@ -63,7 +63,12 @@ fn copy_source_authorized(config : Config, request : @http.Request) -> Bool {
         name.has_prefix("x-amz-meta-") ||
         name == "x-amz-metadata-directive" ||
         name == "x-amz-tagging" ||
-        name == "x-amz-tagging-directive"
+        name == "x-amz-tagging-directive" ||
+        name == "cache-control" ||
+        name == "content-disposition" ||
+        name == "content-encoding" ||
+        name == "content-language" ||
+        name == "expires"
       ) &&
       !names.any(signed => signed == name) {
       return false
@@ -133,6 +138,19 @@ async fn copy_object(
       return
     }
   }
+  let requested_acl = match request_acl(request) {
+    (_, Some(acl)) => acl_value(acl)
+    (_, None) => {
+      send_error(
+        conn,
+        400,
+        "InvalidArgument",
+        "Unknown canned ACL.",
+        config.cors_origin,
+      )
+      return
+    }
+  }
   if !body.is_empty() {
     send_error(
       conn,
@@ -146,10 +164,7 @@ async fn copy_object(
   for name, _ in request.headers {
     let name = name.to_string().to_lower()
     if name == "x-amz-copy-source-range" ||
-      name == "x-amz-acl" ||
-      name.has_prefix("x-amz-grant-") ||
       name == "x-amz-checksum-algorithm" ||
-      name == "x-amz-storage-class" ||
       name.has_prefix("x-amz-server-side-encryption") ||
       name.has_prefix("x-amz-copy-source-server-side-encryption") {
       send_error(
@@ -280,6 +295,21 @@ async fn copy_object(
       value => value
     }
   }
+  let http_metadata = if directive == "COPY" {
+    selected.http_metadata
+  } else {
+    request_object_http_metadata(request)
+  }
+  if !valid_object_http_metadata(http_metadata) {
+    send_error(
+      conn,
+      400,
+      "InvalidArgument",
+      "Cache-Control, Content-Disposition, Content-Encoding, Content-Language and Expires must be printable with at most 8192 bytes in total.",
+      config.cors_origin,
+    )
+    return
+  }
   if !check_object_quota(config, bucket, key, source.size(), conn) {
     return
   }
@@ -317,6 +347,8 @@ async fn copy_object(
       } else {
         request_user_metadata(request).unwrap()
       },
+      acl=requested_acl,
+      http_metadata~,
       event_name="ObjectCreated:Copy",
     ),
   )

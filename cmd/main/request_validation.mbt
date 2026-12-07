@@ -70,11 +70,13 @@ fn unsupported_query(params : Array[@core.QueryParam]) -> Bool {
   params.any(param => {
     ![
       "cors", "versioning", "versions", "versionId", "policy", "location", "delete",
-      "tagging", "uploads", "uploadId", "partNumber", "list-type", "prefix", "delimiter",
-      "start-after", "continuation-token", "marker", "encoding-type", "max-keys",
-      "fetch-owner", "max-parts", "part-number-marker", "max-uploads", "key-marker",
-      "version-id-marker", "upload-id-marker", "X-Amz-Algorithm", "X-Amz-Credential",
+      "tagging", "acl", "attributes", "uploads", "uploadId", "partNumber", "list-type",
+      "prefix", "delimiter", "start-after", "continuation-token", "marker", "encoding-type",
+      "max-keys", "fetch-owner", "max-parts", "part-number-marker", "max-uploads",
+      "key-marker", "version-id-marker", "upload-id-marker", "X-Amz-Algorithm", "X-Amz-Credential",
       "X-Amz-Date", "X-Amz-Expires", "X-Amz-SignedHeaders", "X-Amz-Signature", "x-id",
+      "response-content-type", "response-content-language", "response-expires", "response-cache-control",
+      "response-content-disposition", "response-content-encoding", "policyStatus",
     ].contains(param.name)
   })
 }
@@ -90,18 +92,21 @@ fn unsupported_headers(request : @http.Request) -> Bool {
     (
       name.has_prefix("x-amz-checksum-") &&
       name != "x-amz-checksum-crc32" &&
+      name != "x-amz-checksum-sha256" &&
       !(name == "x-amz-checksum-mode" &&
       (request.meth is Get || request.meth is Head) &&
       header(request.headers, name) == "ENABLED")
     ) ||
     (
       name == "x-amz-sdk-checksum-algorithm" &&
-      header(request.headers, name) != "CRC32"
+      header(request.headers, name) != "CRC32" &&
+      header(request.headers, name) != "SHA256"
     ) ||
-    name == "x-amz-acl" ||
-    name.has_prefix("x-amz-grant-") ||
     name.has_prefix("x-amz-object-lock-") ||
-    name == "x-amz-storage-class" ||
+    (
+      name == "x-amz-storage-class" &&
+      header(request.headers, name) != "STANDARD"
+    ) ||
     name == "x-amz-trailer" ||
     name == "x-amz-decoded-content-length" ||
     name == "x-amz-website-redirect-location" ||
@@ -115,8 +120,14 @@ fn valid_operation_query(
   params : Array[@core.QueryParam],
 ) -> Bool {
   let mut allowed : Array[String] = []
-  if @core.query_value(params, "tagging") is Some(_) {
+  if @core.query_value(params, "attributes") is Some(_) {
+    allowed = ["attributes", "versionId"]
+  } else if @core.query_value(params, "acl") is Some(_) {
+    allowed = ["acl", "versionId"]
+  } else if @core.query_value(params, "tagging") is Some(_) {
     allowed = ["tagging", "versionId"]
+  } else if @core.query_value(params, "policyStatus") is Some(_) {
+    allowed = ["policyStatus"]
   } else if params.any(param => {
       ["cors", "policy", "versioning", "location", "delete"].contains(
         param.name,
@@ -138,6 +149,12 @@ fn valid_operation_query(
     let (_, key) = @core.split_bucket_key(path)
     if key is Some(_) {
       allowed = ["versionId"]
+      if request.meth is Get || request.meth is Head {
+        allowed = [
+          "versionId", "response-content-type", "response-content-language", "response-expires",
+          "response-cache-control", "response-content-disposition", "response-content-encoding",
+        ]
+      }
     } else if request.meth is Get {
       allowed = [
         "list-type", "prefix", "delimiter", "start-after", "continuation-token",

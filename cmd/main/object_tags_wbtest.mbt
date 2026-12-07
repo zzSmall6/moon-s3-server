@@ -46,3 +46,20 @@ test "tag transactions reject malformed JSON and version ids" {
   assert_eq(parse_transaction("tags\ninvalid\n{}\n"), None)
   assert_eq(parse_transaction("tags\nnull\n{\"a\":\"b\",\"a\":\"c\"}\n"), None)
 }
+
+///|
+test "tag limits count UTF-16 code units" {
+  assert_eq(utf16_code_units("a🚀"), 3)
+  let mut key = ""
+  for _ in 0..<64 {
+    key += "🚀"
+  }
+  assert_true(valid_tags(Map([(key, "")])))
+  assert_false(valid_tags(Map([(key + "🚀", "")])))
+  let mut value = ""
+  for _ in 0..<128 {
+    value += "🚀"
+  }
+  assert_true(valid_tags(Map([("key", value)])))
+  assert_false(valid_tags(Map([("key", value + "🚀")])))
+}

@@ -37,12 +37,25 @@ fn request_permission(
     Some({ permissions: Some(grants), .. }) => grants
     None => return false
   }
+  for name, _ in request.headers {
+    let name = name.to_string().to_lower()
+    if name == "x-amz-acl" || name.has_prefix("x-amz-grant-") {
+      return false
+    }
+  }
   let (bucket, key) = @core.split_bucket_key(raw_path)
   let bucket = match bucket {
     Some(bucket) if bucket != "metrics" && bucket != "healthz" => bucket
     _ => return false
   }
-  if params.any(param => ["policy", "cors", "versioning"].contains(param.name)) {
+  if params.any(param => {
+      ["policy", "policyStatus", "cors", "versioning", "acl"].contains(
+        param.name,
+      )
+    }) {
+    return false
+  }
+  if key is None && @core.query_value(params, "tagging") is Some(_) {
     return false
   }
   let write = match request.meth {

@@ -138,8 +138,9 @@ before this size check; also configure a raw header-size limit at the reverse
 proxy. Upload part sizes must fit the configured request limit. Use
 `python3 scripts/safety_regression.py` to verify rejection and cleanup behavior.
 
-Unsupported S3 subresources (including tagging/ACL APIs), encryption and
-checksum algorithms other than CRC32 receive 501 without changing objects.
+Unsupported S3 subresources (including lifecycle, website, replication, object
+lock/retention and encryption configuration), encryption and checksum
+algorithms other than CRC32/SHA-256 receive 501 without changing objects.
 Custom metadata follows the [2 KiB ASCII profile](metadata.md).
 Unknown query parameters are rejected; `x-id` is accepted for SDK operation IDs.
 Content-MD5 is validated: malformed digests receive InvalidDigest and mismatches
@@ -147,11 +148,11 @@ receive BadDigest. Object keys and query strings require valid percent encoding
 and UTF-8.
 Request CRC32 uses the Base64 big-endian digest and is verified when present,
 including SDK-generated required checksums on CORS and policy requests. A CRC32
-algorithm declaration requires its matching digest. Response checksum generation
-and checksum trailers remain unsupported.
-Read requests may ask for `ChecksumMode=ENABLED`; optional response checksums
-are omitted. This preserves SDK public-read behavior without claiming response
-checksum generation.
+or SHA-256 algorithm declaration requires its matching digest.
+`x-amz-checksum-sha256` is verified against the request body. Checksum trailers
+remain unsupported.
+Read requests may ask for `ChecksumMode=ENABLED`; the stored full-object
+SHA-256 is returned as `x-amz-checksum-sha256` when available.
 
 Object PUT, CopyObject, DELETE and multipart completion support If-Match and
 If-None-Match under the mutation lock. If-Match accepts strong ETags or `*`;

@@ -6,6 +6,7 @@ enum StorageTransaction {
   PublishVersion(String, String?)
   RemoveVersion(String)
   SetObjectTags(String, String)
+  SetObjectAcl(String, String)
 }
 
 ///|
@@ -34,6 +35,19 @@ fn parse_transaction(text : String) -> StorageTransaction? {
     return Some(RemoveObject)
   }
   let lines = text.split("\n").to_array()
+  if lines.length() == 4 &&
+    lines[0] == "acl" &&
+    valid_version_id(lines[1].to_owned()) &&
+    lines[3] == "" {
+    let value = lines[2].to_owned()
+    if !value.is_empty() {
+      match parse_acl_value(value) {
+        Some(acl) =>
+          return Some(SetObjectAcl(lines[1].to_owned(), acl_value(acl)))
+        None => ()
+      }
+    }
+  }
   if lines.length() == 4 &&
     lines[0] == "tags" &&
     valid_version_id(lines[1].to_owned()) &&
@@ -102,6 +116,8 @@ async fn recover_object(config : Config, bucket : String, key : String) -> Unit 
   let inventory_valid = config.inventory_valid
   config.inventory_valid = false
   match transaction {
+    SetObjectAcl(id, value) =>
+      apply_acl_transaction(config, bucket, key, id, value)
     SetObjectTags(id, tags) =>
       apply_tags_transaction(config, bucket, key, id, tags)
     PublishVersion(storage, _) =>
@@ -201,6 +217,8 @@ async fn commit_object(
   content_type : String,
   user_metadata~ : String = "",
   tags~ : String = "",
+  acl~ : String = "",
+  http_metadata~ : ObjectHttpMetadata = empty_object_http_metadata(),
   upload_id? : String,
   event_name~ : String = "ObjectCreated:Put",
 ) -> String? {
@@ -214,6 +232,8 @@ async fn commit_object(
         content_type,
         user_metadata~,
         tags~,
+        acl~,
+        http_metadata~,
         upload_id?,
         event_name~,
       ),
@@ -228,6 +248,8 @@ async fn commit_object(
     "\n" +
     user_metadata_record(user_metadata) +
     tags_record(tags) +
+    acl_record(acl) +
+    object_http_metadata_record(http_metadata) +
     checksum_record(
       content_sha256(object_file(config, bucket, key) + ".pending"),
     ),
@@ -262,7 +284,14 @@ async fn recover_bucket(config : Config, bucket : String) -> Unit {
   }
   @fs.remove(bucket_dir(config, bucket) + "/.cors.tmp", allow_missing=true)
   @fs.remove(bucket_dir(config, bucket) + "/.policy.tmp", allow_missing=true)
+  @fs.remove(bucket_dir(config, bucket) + "/.acl.tmp", allow_missing=true)
+  @fs.remove(
+    bucket_dir(config, bucket) + "/.bucket-tags.tmp",
+    allow_missing=true,
+  )
   ignore(load_bucket_policy(config, bucket))
+  ignore(load_bucket_acl(config, bucket))
+  ignore(load_bucket_tags(config, bucket))
   @fs.remove(
     bucket_dir(config, bucket) + "/.versioning.tmp",
     allow_missing=true,
@@ -293,6 +322,8 @@ async fn recover_bucket(config : Config, bucket : String) -> Unit {
       abandoned.push(directory + "/" + entry)
     } else if entry.has_suffix(".meta.tags.tmp") {
       abandoned.push(directory + "/" + entry)
+    } else if entry.has_suffix(".meta.acl.tmp") {
+      abandoned.push(directory + "/" + entry)
     }
   }
   for path in abandoned {
@@ -302,15 +333,21 @@ async fn recover_bucket(config : Config, bucket : String) -> Unit {
     if entry.has_suffix(".meta") {
       ignore(stored_user_metadata(directory + "/" + entry))
       ignore(stored_tags(directory + "/" + entry))
-      ignore(stored_checksum(read_text(directory + "/" + entry)))
+      let text = read_text(directory + "/" + entry)
+      ignore(stored_acl(text))
+      ignore(stored_checksum(text))
+      ignore(stored_object_http_metadata(text))
     }
   }
   let uploads = bucket_dir(config, bucket) + "/.uploads"
   if @fs.exists(uploads) {
     for id in @fs.readdir(uploads, include_hidden=false) {
       if valid_upload_id(id) && @fs.exists(uploads + "/" + id + "/manifest") {
-        ignore(stored_user_metadata(uploads + "/" + id + "/manifest"))
-        ignore(stored_tags(uploads + "/" + id + "/manifest"))
+        let manifest = uploads + "/" + id + "/manifest"
+        ignore(stored_user_metadata(manifest))
+        ignore(stored_tags(manifest))
+        ignore(stored_acl(read_text(manifest)))
+        ignore(stored_object_http_metadata(read_text(manifest)))
       }
     }
   }
@@ -335,6 +372,13 @@ async fn recover_bucket(config : Config, bucket : String) -> Unit {
           "/" +
           version.storage +
           "/record.tags.tmp",
+          allow_missing=true,
+        )
+        @fs.remove(
+          version_dir(config, bucket, key) +
+          "/" +
+          version.storage +
+          "/record.acl.tmp",
           allow_missing=true,
         )
       }

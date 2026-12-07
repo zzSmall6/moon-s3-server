@@ -139,7 +139,12 @@ fn public_read_candidate(
   if config.credentials is None ||
     !(request.meth is Get || request.meth is Head) ||
     has_query_auth(params) ||
-    params.any(param => param.name != "versionId") {
+    params.any(param => {
+      ![
+        "versionId", "response-content-type", "response-content-language", "response-expires",
+        "response-cache-control", "response-content-disposition", "response-content-encoding",
+      ].contains(param.name)
+    }) {
     return false
   }
   if ["authorization", "x-amz-date", "x-amz-security-token"].any(name => {
@@ -149,7 +154,42 @@ fn public_read_candidate(
   }
   match @core.split_bucket_key(raw_path) {
     (Some(bucket), Some(key)) =>
-      @core.valid_bucket_name(bucket) && !key.is_empty()
+      @core.valid_bucket_name(bucket) &&
+      bucket != "healthz" &&
+      bucket != "metrics" &&
+      !key.is_empty()
+    _ => false
+  }
+}
+
+///|
+fn public_bucket_candidate(
+  config : Config,
+  request : @http.Request,
+  raw_path : String,
+  params : Array[@core.QueryParam],
+) -> Bool {
+  if config.credentials is None ||
+    !(request.meth is Get || request.meth is Head) ||
+    has_query_auth(params) ||
+    params.any(param => {
+      [
+        "acl", "cors", "versioning", "versions", "versionId", "policy", "policyStatus",
+        "location", "delete", "tagging", "attributes", "uploads", "uploadId", "partNumber",
+      ].contains(param.name)
+    }) {
+    return false
+  }
+  if ["authorization", "x-amz-date", "x-amz-security-token"].any(name => {
+      request.headers.contains(@http.CaseInsensitiveString(name))
+    }) {
+    return false
+  }
+  match @core.split_bucket_key(raw_path) {
+    (Some(bucket), None) =>
+      @core.valid_bucket_name(bucket) &&
+      bucket != "healthz" &&
+      bucket != "metrics"
     _ => false
   }
 }
@@ -258,4 +298,68 @@ async fn handle_bucket_policy(
         config.cors_origin,
       )
   }
+}
+
+///|
+async fn handle_bucket_policy_status(
+  config : Config,
+  request : @http.Request,
+  bucket : String,
+  key : String?,
+  params : Array[@core.QueryParam],
+  body : Bytes,
+  conn : ResponseConnection,
+) -> Unit {
+  if key is Some(_) ||
+    is_multipart_request(params) ||
+    @core.query_value(params, "policyStatus") != Some("") ||
+    params.filter(param => param.name == "policyStatus").length() != 1 ||
+    params.any(param => {
+      param.name != "policyStatus" &&
+      param.name != "x-id" &&
+      !param.name.has_prefix("X-Amz-")
+    }) ||
+    !(request.meth is Get) ||
+    !body.is_empty() {
+    send_error(
+      conn,
+      400,
+      "InvalidRequest",
+      "GetBucketPolicyStatus requires GET without a body.",
+      config.cors_origin,
+    )
+    return
+  }
+  if !@fs.exists(objects_dir(config, bucket)) {
+    send_error(
+      conn,
+      404,
+      "NoSuchBucket",
+      "The bucket does not exist.",
+      config.cors_origin,
+    )
+    return
+  }
+  let policy = match load_bucket_policy(config, bucket) {
+    Some(policy) => policy
+    None => {
+      send_error(
+        conn,
+        404,
+        "NoSuchBucketPolicy",
+        "The bucket does not have a policy.",
+        config.cors_origin,
+      )
+      return
+    }
+  }
+  send_xml(
+    conn,
+    200,
+    "OK",
+    "<PolicyStatus xmlns=\"http://s3.amazonaws.com/doc/2006-03-01/\"><IsPublic>" +
+    (if policy.current || policy.historical { "true" } else { "false" }) +
+    "</IsPublic></PolicyStatus>",
+    config.cors_origin,
+  )
 }

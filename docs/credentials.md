@@ -130,6 +130,10 @@ does not fall back to a public bucket policy. An unsigned public read still
 uses the bucket's existing public-read policy; removing a key grant does not
 make public data private.
 
+Restricted keys cannot manage ACLs: ACL endpoints and bucket management remain
+administrator-only, and `x-amz-acl` or `x-amz-grant-*` headers on ordinary
+object operations return 403 even when the key otherwise has write access.
+
 These grants do not restrict individual prefixes, versions, upload creators,
 or offline filesystem access. They are startup configuration, not an S3 IAM
 API, and changing them requires restart. Authentication still validates

@@ -135,8 +135,9 @@ def main():
                 error(copy(headers={"x-amz-metadata-directive": "INVALID"}), 400, "InvalidArgument")
                 error(copy(payload=b"unexpected"), 400, "InvalidRequest")
                 error(copy(headers={"x-amz-tagging": "unsupported"}), 400, "InvalidTag")
-                for option in ["x-amz-copy-source-range", "x-amz-server-side-encryption", "x-amz-acl"]:
+                for option in ["x-amz-copy-source-range", "x-amz-server-side-encryption"]:
                     error(copy(headers={option: "unsupported"}), 501, "NotImplemented")
+                error(copy(headers={"x-amz-acl": "unsupported"}), 400, "InvalidArgument")
                 error(request("PUT", destination_path, headers={"x-amz-copy-source": source_path}, authenticated=False), 403, "AccessDenied")
                 unsigned = sign("PUT", destination_path, host)
                 unsigned["x-amz-copy-source"] = source_path

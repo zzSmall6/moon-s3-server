@@ -1,9 +1,10 @@
-# Bucket public-read access
+# Access control
 
 With a credential list or the legacy key pair configured, buckets default
 to private. Administrator credentials manage buckets using SigV4; application
-keys follow their [bucket grants](credentials.md). A restricted S3 Bucket Policy API grants anonymous object
-reads. It is verified with botocore 1.44.0.
+keys follow their [bucket grants](credentials.md). A restricted S3 Bucket Policy
+API and a restricted ACL API can grant anonymous object reads and bucket
+listing. They are verified with botocore 1.44.0.
 
 When neither a credential list nor the legacy key pair is configured, the server retains its anonymous development
 mode: all supported operations remain accessible, regardless of bucket policy.
@@ -46,8 +47,9 @@ client.delete_bucket_policy(Bucket="demo")
 
 PUT and DELETE return 204. GET returns the stored policy as application/json;
 an absent policy returns 404 NoSuchBucketPolicy. DELETE is idempotent.
-Deleting the policy makes the bucket private again. An empty Statement array
-also grants no anonymous access. Policy changes never remove owner access.
+Deleting the policy removes policy-based public reads but does not remove
+public-read ACL grants. An empty Statement array also grants no anonymous
+access. Policy changes never remove owner access.
 
 ## Permission boundaries
 
@@ -56,20 +58,43 @@ also grants no anonymous access. Policy changes never remove owner access.
 | Object GET/HEAD without versionId | Requires `s3:GetObject` |
 | Object GET/HEAD with versionId, including `null` | Requires `s3:GetObjectVersion` |
 | Range and conditional reads | Follow the selected object-read permission |
-| Bucket listing, HEAD bucket, version listing | Always requires owner authentication |
+| Bucket listing and HEAD bucket | Requires bucket ACL `READ` for `AllUsers`, or owner authentication |
+| Version listing | Always requires owner authentication |
 | Upload, delete, copy, multipart operations | Always requires owner authentication |
-| Policy, CORS, and versioning configuration | Always requires owner authentication |
+| Policy, policy status, ACL, tagging, CORS and versioning configuration | Always requires owner authentication |
 
 To publish historical versions as well as current content, set Action to
 `["s3:GetObject", "s3:GetObjectVersion"]`. A grant only for GetObjectVersion
 allows explicit historical reads and keeps ordinary current reads private.
 The usual version/delete-marker status codes still apply to authorized reads.
 
-Anonymous object reads accept no query parameters except versionId. Requests
-containing Authorization, x-amz-date, x-amz-security-token, or X-Amz-* query
-authentication must pass signature validation; invalid, expired, and tampered
-signatures cannot fall back to public access. Valid owner signatures and
-presigned object URLs continue to work for private buckets.
+Anonymous object reads accept no query parameters except versionId and the
+`response-*` header overrides. Requests containing Authorization, x-amz-date,
+x-amz-security-token, or X-Amz-* query authentication must pass signature
+validation; invalid, expired, and tampered signatures cannot fall back to
+public access. Valid owner signatures and presigned object URLs continue to
+work for private buckets.
+
+## ACL subset
+
+`GET` and `PUT /bucket?acl` and `GET` and `PUT /bucket/key?acl` support canned
+ACLs and a restricted XML grant list. Supported canned values are `private`,
+`public-read`, `public-read-write`, `authenticated-read`,
+`bucket-owner-read`, `bucket-owner-full-control` and `aws-exec-read`.
+`private`, `bucket-owner-read`, `bucket-owner-full-control` and `aws-exec-read`
+normalize to private owner full control. `authenticated-read` records
+`AuthenticatedUsers` READ but does not itself permit anonymous access.
+`x-amz-acl` and `x-amz-grant-*` headers must participate in SigV4.
+
+The XML form accepts the canonical owner plus grants for the owner, the
+`AllUsers` group and the `AuthenticatedUsers` group. Supported permissions are
+`FULL_CONTROL`, `READ`, `WRITE`, `READ_ACP` and `WRITE_ACP`. Duplicate grants
+normalize, the owner always retains `FULL_CONTROL`, and unknown canonical users,
+email addresses and log-delivery groups are rejected. Object ACLs apply to the
+selected version; delete markers have no ACL. Bucket ACL `READ` for `AllUsers`
+enables anonymous bucket listing and HEAD bucket in addition to object access
+through object ACLs. Other ACL permissions are parsed and preserved but do not
+create a general IAM evaluator.
 
 CORS is independent of access control. Preflight may succeed on a private
 bucket; the subsequent request still needs permission. Use bucket CORS rules
@@ -89,9 +114,11 @@ when public content needs browser access from selected origins.
   and prefix-specific resources return 400 MalformedPolicy. An invalid PUT
   preserves the previous policy.
 
-This is a public-read subset, not general IAM policy evaluation. ACLs,
-PublicAccessBlock, policy status APIs, per-user roles, and per-key permissions
-are not implemented.
+This is a public-read subset, not general IAM policy evaluation. `GET
+/bucket?policyStatus` reports whether the stored policy grants current or
+historical public object reads, and returns 404 NoSuchBucketPolicy when no
+policy is stored. PublicAccessBlock, per-user roles and general condition
+evaluation are not implemented.
 
 ## Persistence and revocation
 

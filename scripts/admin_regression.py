@@ -129,6 +129,35 @@ def main():
                 report = admin("check", "--root", root)
                 assert (report["buckets"], report["objects"], report["uploads"]) == (2, 3, 1)
                 assert report["warnings"] == []
+                oversized_tags = base / "oversized-tags.meta"
+                oversized_tags.write_text(
+                    "etag=" + "0" * 32 + "\ncontent-type=text/plain\n"
+                    + 'tags={"tag":"value"' + " " * 33000 + "}\n", encoding="utf-8")
+                try:
+                    storage_admin.fields(oversized_tags, ("etag", "content-type"))
+                except storage_admin.AdminError as error:
+                    assert "Tags record exceeds 32 KiB" in str(error)
+                else:
+                    raise AssertionError("Oversized object tags must fail offline validation")
+                oversized_metadata = base / "oversized-metadata.meta"
+                oversized_metadata.write_text(
+                    "etag=" + "0" * 32 + "\ncontent-type=text/plain\n"
+                    + 'user-metadata={"name":"value"' + " " * 17000 + "}\n", encoding="utf-8")
+                try:
+                    storage_admin.fields(oversized_metadata, ("etag", "content-type"))
+                except storage_admin.AdminError as error:
+                    assert "User metadata record exceeds 16 KiB" in str(error)
+                else:
+                    raise AssertionError("Oversized user metadata must fail offline validation")
+                oversized_bucket_tags = base / "oversized.bucket-tags"
+                oversized_bucket_tags.write_text(
+                    '{"tag":' + " " * 33000 + '"value"}', encoding="utf-8")
+                try:
+                    storage_admin.validate_bucket_tags(oversized_bucket_tags)
+                except storage_admin.AdminError as error:
+                    assert "Bucket tags exceed 32 KiB" in str(error)
+                else:
+                    raise AssertionError("Oversized bucket tags must fail offline validation")
                 manifest_before = (root / "backup-bucket/.uploads" / upload / "manifest").read_bytes()
                 for transient in [".object.pending", ".object.txn", ".meta.tmp"]:
                     path = objects / ("invalid".encode().hex() + transient)

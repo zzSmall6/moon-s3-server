@@ -1,4 +1,4 @@
-# Object tags
+# Object and bucket tags
 
 Objects support `GET`, `PUT` and `DELETE /bucket/key?tagging`, optionally with
 `versionId`. Requests require the same bucket read/write permission as object
@@ -49,8 +49,17 @@ Copying onto the same current key requires REPLACE metadata or tags.
 - Invalid upload tag headers return `400 InvalidTag`; invalid XML/tag sets
   return `400 MalformedXML`. Missing objects/versions and delete markers use
   the corresponding S3 error. Conflicting queries, copy headers and conditional
-  tagging updates are rejected. This change adds no tag-based policies,
-  lifecycle rules, tag-change webhooks or bucket tagging API.
+  tagging updates are rejected. Tag-based policies, lifecycle rules and
+  tag-change webhooks are not implemented.
+
+## Bucket tags
+
+`GET`, `PUT` and `DELETE /bucket?tagging` manage a bucket tag set with the same
+ten-pair limit and XML profile. An absent set returns `404 NoSuchTagSet`; DELETE
+is idempotent. Bucket tags are stored in `<bucket>/.bucket-tags`, are included
+in offline checks and backups, and do not affect object tags or payload quotas.
+Bucket tagging requires owner access and is not granted by an object
+public-read policy.
 
 ## Persistence and recovery
 

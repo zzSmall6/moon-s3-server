@@ -66,12 +66,12 @@ This configuration provides no evidence of IAM compatibility.
 | Authentication | SigV4 header and presigned GET/HEAD/PUT | Path-style; no SigV2, STS, AWS chunk signatures or signed trailers |
 | Buckets | Create, list, head, delete; `GET ?location` | One local region: location is empty (`us-east-1`); no region provisioning or redirects |
 | Listing | ListObjects V1/V2, prefix, delimiter, pagination, URL encoding; V1 marker and V2 cursor/start-after | XML character references preserve carriage returns in keys and markers; use `encoding-type=url` for characters XML 1.0 cannot represent. V1 includes owner; V2 `fetch-owner=true` returns the service owner `moonbit`; tokens do not provide a snapshot |
-| Objects | PUT/GET/HEAD/DELETE, ETag, Content-Type, custom metadata, object tags, one Range, read/write conditions | Metadata limited to 2 KiB ASCII; tags limited to ten pairs with the [documented text/XML profile](tagging.md); no ACL, storage classes, encryption or response overrides |
+| Objects | PUT/GET/HEAD/DELETE, ETag, Content-Type, custom metadata, standard HTTP metadata, object tags, object attributes, object ACLs, one Range, read/write conditions, response header overrides | Custom metadata limited to 2 KiB ASCII; tags limited to ten pairs with the [documented profile](tagging.md); HTTP metadata limited to 8 KiB total and control-character-free; ACLs limited to owner/`AllUsers`/`AuthenticatedUsers`; only `STANDARD` storage class; no encryption |
 | Copy | CopyObject and UploadPartCopy, source conditions/version selection; CopyObject COPY/REPLACE metadata and tags independently | CopyObject and copied part limit 5 GiB; part range must be explicit `bytes=first-last` or omitted; UploadPartCopy does not alter destination tags |
 | Multipart | Initiate, upload/list parts, list uploads, complete, abort, startup recovery, expiration | 1–10000 parts; 5 MiB minimum except last; parts must fit request and shared staging limits |
 | Batch delete | `POST /bucket?delete`, 1–1000 keys, optional VersionId, Quiet, per-key errors | At most 1 MiB XML; no conditional object fields, MFA, object-lock retention or batch-wide conditions |
-| Integrity | Content-MD5 and request CRC32 verification | Optional read checksum mode accepted without response checksum fields; other algorithms/trailers rejected |
-| Settings | Bucket CORS, enable/suspend versioning, restricted public-read policies | General IAM, ACLs and lifecycle configuration outside the contract |
+| Integrity | Content-MD5 plus CRC32 and SHA-256 request checksum verification; stored SHA-256 response checksum | Other checksum algorithms and checksum trailers rejected |
+| Settings | Bucket CORS, enable/suspend versioning, bucket tags, restricted public-read policies, policy status, restricted bucket ACLs | General IAM, lifecycle, replication and encryption configuration outside the contract |
 
 Batch deletion validates the entire document before deleting any object.
 After validation, entries execute sequentially under the mutation lock using
@@ -90,8 +90,16 @@ For SDKs set `signature_version="s3v4"`,
 `request_checksum_calculation="when_required"` and
 `response_checksum_validation="when_required"`. AWS CLI acceptance uses the
 equivalent checksum environment variables and a private path-style config.
-Do not supply encryption, storage-class or optional checksum flags. Custom
-metadata follows the [documented limits](metadata.md).
+Do not supply encryption flags. `x-amz-storage-class: STANDARD` is accepted;
+other storage classes return 501. Custom and HTTP metadata follow the
+[documented limits](metadata.md). CRC32 and SHA-256 request checksums are
+verified, and `x-amz-checksum-mode: ENABLED` returns the stored SHA-256.
+
+ACLs are a restricted compatibility subset rather than general AWS IAM:
+only the canonical owner, `AllUsers` and `AuthenticatedUsers` grantees and the
+five standard permissions are parsed. Public object reads and public bucket
+listing use the matching `READ` grants. Canned ACLs and `x-amz-grant-*` headers
+must be signed. See [access control](access-control.md).
 
 `mc` uses streaming signatures when uploading over HTTP. Use HTTPS via
 [the Nginx example](deployment.md#tls-reverse-proxy), file inputs with known

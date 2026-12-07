@@ -75,6 +75,9 @@ object files remain a cache for ordinary listings and backward-compatible
 storage inspection. The latest live content is stored twice, so plan disk
 capacity for all history plus the current cache. Reads use immutable historical
 files, and mutations are serialized within the single server process.
+Each version record retains its own ETag, Content-Type, custom metadata,
+standard HTTP metadata, tags and ACL; updating one version does not rewrite
+another version's attributes.
 
 Version publication and permanent deletion use durable journals. Startup replays
 committed operations, restores the current cache, and removes uncommitted staging

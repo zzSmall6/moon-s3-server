@@ -23,6 +23,8 @@ import xml.etree.ElementTree as ET
 FORMAT = "moon-s3-backup-v1"
 MANIFEST_LIMIT = 16 * 1024 * 1024
 BLOCK_SIZE = 1024 * 1024
+HTTP_METADATA_FIELDS = ("cache-control", "content-disposition", "content-encoding",
+                        "content-language", "expires")
 
 
 class AdminError(Exception):
@@ -123,12 +125,15 @@ def fields(path, expected, optional=()):
         if not line:
             continue
         name, separator, value = line.partition("=")
-        require(separator and name in (*expected, *optional, "user-metadata", "sha256", "tags") and name not in values, f"Invalid metadata: {path.name}")
+        require(separator and name in (*expected, *optional, "user-metadata", "sha256", "tags", "acl",
+                                       *HTTP_METADATA_FIELDS) and name not in values,
+                f"Invalid metadata: {path.name}")
         values[name] = value
     require(set(expected) <= set(values), f"Missing metadata fields: {path.name}")
     if "sha256" in values:
         require(re.fullmatch(r"[0-9a-f]{64}", values["sha256"]), f"Invalid SHA-256: {path}")
     if "tags" in values:
+        require(len(values["tags"].encode()) <= 32768, f"Tags record exceeds 32 KiB: {path}")
         tags = json.loads(values["tags"], object_pairs_hook=unique_json)
         require(isinstance(tags, dict) and len(tags) <= 10, f"Invalid tags: {path}")
         for key, value in tags.items():
@@ -137,6 +142,7 @@ def fields(path, expected, optional=()):
                     and all(ord(character) >= 32 and ord(character) not in (127, 65534, 65535) for character in key + value),
                     f"Invalid tag field: {path}")
     if "user-metadata" in values:
+        require(len(values["user-metadata"].encode()) <= 16384, f"User metadata record exceeds 16 KiB: {path}")
         metadata = json.loads(values["user-metadata"], object_pairs_hook=unique_json)
         require(isinstance(metadata, dict), "Invalid user metadata record")
         size = 0
@@ -145,7 +151,56 @@ def fields(path, expected, optional=()):
                     and all(32 <= ord(character) <= 126 for character in value), "Invalid user metadata field")
             size += len(name.encode()) + len(value.encode())
         require(size <= 2048, "User metadata exceeds 2048 bytes")
+    if "acl" in values:
+        validate_acl_value(values["acl"])
+    validate_http_metadata(values, path)
     return values
+
+
+def validate_http_metadata(values, path):
+    total = 0
+    for name in HTTP_METADATA_FIELDS:
+        value = values.get(name)
+        if value is None:
+            continue
+        require(all(ord(character) >= 32 and ord(character) != 127 for character in value),
+                f"Invalid HTTP metadata field: {path}")
+        total += len(value.encode())
+    require(total <= 8192, f"HTTP metadata exceeds 8192 bytes: {path}")
+
+
+def validate_acl_value(value):
+    grants = []
+    for part in value.split(","):
+        grantee, separator, permission = part.partition(":")
+        require(separator and grantee in ("owner", "all-users", "authenticated-users")
+                and permission in ("FULL_CONTROL", "READ", "WRITE", "READ_ACP", "WRITE_ACP"),
+                "Invalid ACL grant")
+        grants.append((grantee, permission))
+    require(("owner", "FULL_CONTROL") in grants, "ACL is missing owner full control")
+    rest = sorted({grant for grant in grants if grant[0] != "owner"})
+    canonical = ",".join([f"{grantee}:{permission}" for grantee, permission in
+                          [("owner", "FULL_CONTROL"), *rest]])
+    require(value == canonical, "ACL is not canonical or contains duplicate grants")
+
+
+def validate_acl_file(path):
+    require(path.stat().st_size <= 65536, "ACL configuration exceeds 64 KiB")
+    validate_acl_value(path.read_text(encoding="utf-8").strip())
+
+
+def validate_bucket_tags(path):
+    require(path.stat().st_size <= 32768, "Bucket tags exceed 32 KiB")
+    text = path.read_text(encoding="utf-8")
+    if text == "":
+        return
+    tags = json.loads(text, object_pairs_hook=unique_json)
+    require(isinstance(tags, dict) and len(tags) <= 10, "Invalid bucket tags")
+    for key, value in tags.items():
+        require(isinstance(value, str) and 1 <= len(key.encode("utf-16-le")) // 2 <= 128
+                and len(value.encode("utf-16-le")) // 2 <= 256 and not key.lower().startswith("aws:")
+                and all(ord(character) >= 32 and ord(character) not in (127, 65534, 65535) for character in key + value),
+                "Invalid bucket tag field")
 
 
 def digest_file(path, algorithm="sha256"):
@@ -356,10 +411,18 @@ def inspect_storage(root, entries):
         elif len(parts) == 2 and parts[1] == ".policy":
             require(record["kind"] == "file", f"Expected a bucket policy file: {name}")
             validate_policy(root / name, bucket)
+        elif len(parts) == 2 and parts[1] == ".acl":
+            require(record["kind"] == "file", f"Expected a bucket ACL file: {name}")
+            validate_acl_file(root / name)
+        elif len(parts) == 2 and parts[1] == ".bucket-tags":
+            require(record["kind"] == "file", f"Expected a bucket tag set: {name}")
+            validate_bucket_tags(root / name)
         elif len(parts) == 2 and parts[1] == ".policy.tmp":
             raise AdminError(f"Unfinished bucket policy update: {name}; start the server to recover, then stop it and retry")
         elif len(parts) == 2 and parts[1] == ".cors.tmp":
             raise AdminError(f"Unfinished CORS update: {name}; start the server to recover, then stop it and retry")
+        elif len(parts) == 2 and parts[1] in (".acl.tmp", ".bucket-tags.tmp"):
+            raise AdminError(f"Unfinished access-control or tagging update: {name}; start the server to recover, then stop it and retry")
         elif len(parts) == 2 and parts[1] == ".versioning":
             require(record["kind"] == "file" and record["size"] <= 9
                     and (root / name).read_text() in ("Enabled", "Suspended"), f"Invalid versioning status: {name}")
@@ -442,7 +505,11 @@ def inspect_storage(root, entries):
             require(values["delete-marker"] in ("true", "false"), f"Invalid delete marker: {version_path}")
             content = version_path + "/content"
             if values["delete-marker"] == "true":
-                require(content not in entries and not values["etag"] and not values["content-type"] and not values.get("user-metadata") and not values.get("sha256") and not values.get("tags"), f"Invalid delete marker data: {version_path}")
+                require(content not in entries and not values["etag"] and not values["content-type"]
+                        and not values.get("user-metadata") and not values.get("sha256")
+                        and not values.get("tags") and not values.get("acl")
+                        and not any(values.get(field) for field in HTTP_METADATA_FIELDS),
+                        f"Invalid delete marker data: {version_path}")
                 marker_count += 1
             else:
                 require(entries.get(content, {}).get("kind") == "file", f"Missing version content: {version_path}")
@@ -475,8 +542,10 @@ def inspect_storage(root, entries):
                 require(latest["version-id"] == "null" and latest["order"] == "0"
                         and (root / current).stat().st_mtime_ns // 1_000_000_000 == int(latest["modified"]),
                         f"Unexpected legacy cache for version history: {name}")
-            require(all(values[field] == latest[field] for field in values if field not in ("user-metadata", "sha256", "tags"))
+            require(all(values[field] == latest[field] for field in values if field not in ("user-metadata", "sha256", "tags", "acl"))
                     and json.loads(values.get("tags", "{}")) == json.loads(latest.get("tags", "{}"))
+                    and values.get("acl", "owner:FULL_CONTROL") == latest.get("acl", "owner:FULL_CONTROL")
+                    and all(values.get(field, "") == latest.get(field, "") for field in HTTP_METADATA_FIELDS)
                     and ("sha256" not in values or "sha256" not in latest or values["sha256"] == latest["sha256"])
                     and json.loads(values.get("user-metadata", "{}")) == json.loads(latest.get("user-metadata", "{}")),
                     f"Current version metadata mismatch: {name}")

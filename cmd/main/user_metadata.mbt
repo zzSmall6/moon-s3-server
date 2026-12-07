@@ -86,6 +86,8 @@ fn user_metadata_operation(
   let (_, key) = @core.split_bucket_key(path)
   key is Some(_) &&
   @core.query_value(params, "tagging") is None &&
+  @core.query_value(params, "acl") is None &&
+  @core.query_value(params, "attributes") is None &&
   (
     (request.meth is Put && !is_multipart_request(params)) ||
     (

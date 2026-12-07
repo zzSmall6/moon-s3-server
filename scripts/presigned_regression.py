@@ -117,6 +117,7 @@ def main():
                     ("X-Amz-Date", "20260230T120000Z"),
                     ("X-Amz-SignedHeaders", ""), ("X-Amz-Signature", "0" * 64),
                     ("X-Amz-Credential", "other/20261111/us-east-1/s3/aws4_request"),
+                    ("X-Amz-Credential", ACCESS_KEY + "/1/us-east-1/s3/aws4_request"),
                 ]:
                     status, _, body = request("GET", changed(download_url, name, value))
                     assert status == 403, (name, value, status)
@@ -128,7 +129,11 @@ def main():
                     query = urllib.parse.urlencode([(param, value) for param, value in urllib.parse.parse_qsl(address.query) if param != name])
                     assert request("GET", urllib.parse.urlunsplit(address._replace(query=query)))[0] == 403
                 assert request("GET", download_url + "&X-Amz-Security-Token=unsupported")[0] == 403
-                assert request("GET", resign(download_url + "&response-content-type=text%2Fplain"))[0] == 403
+                override_url = resign(download_url + "&response-content-type=text%2Fplain&response-cache-control=max-age%3D60")
+                status, headers, body = request("GET", override_url)
+                assert (status, body) == (200, payload)
+                assert headers["Content-Type"] == "text/plain"
+                assert headers["Cache-Control"] == "max-age=60"
                 assert request("GET", download_url + "&extra=changed")[0] == 403
                 assert request("GET", download_url.replace("folder/", "other/"))[0] == 403
                 assert request("GET", download_url, headers={"Host": "different.example"})[0] == 403

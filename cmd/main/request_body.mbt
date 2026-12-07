@@ -22,6 +22,8 @@ fn RequestBody::new(
     bucket is Some(_) &&
     key is Some(_) &&
     @core.query_value(params, "tagging") is None &&
+    @core.query_value(params, "acl") is None &&
+    @core.query_value(params, "attributes") is None &&
     !request.headers.contains(@http.CaseInsensitiveString("x-amz-copy-source")) &&
     !unsupported_query(params) &&
     valid_operation_query(request, params)

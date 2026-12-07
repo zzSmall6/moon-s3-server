@@ -53,4 +53,10 @@ test "CORS validates rules and matches whole origins and headers" {
   assert_false(valid_cors_rules([{ ..rule, headers: ["bad header"], }]))
   let identified = { ..rule, id: Some("duplicate"), }
   assert_false(valid_cors_rules([identified, identified]))
+  let mut identifier = ""
+  for _ in 0..<127 {
+    identifier += "🚀"
+  }
+  assert_true(valid_cors_rules([{ ..rule, id: Some(identifier), }]))
+  assert_false(valid_cors_rules([{ ..rule, id: Some(identifier + "🚀"), }]))
 }

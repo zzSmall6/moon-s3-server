@@ -90,7 +90,7 @@ def main():
             assert client.request("GET", "/tags-bucket/key")[1] == b"data"
             rejected(client, "GET", target + "&tagging", "InvalidRequest")
             rejected(client, "GET", target + "&versionId=invalid", "InvalidRequest")
-            rejected(client, "GET", "/tags-bucket?tagging", "InvalidRequest")
+            rejected(client, "GET", "/tags-bucket?tagging", "NoSuchTagSet")
             rejected(client, "GET", "/?tagging", "InvalidRequest")
             rejected(client, "DELETE", target, "InvalidRequest", b"body")
             rejected(client, "PUT", target, "InvalidRequest", tags_xml({}), {"if-match": before["etag"]})

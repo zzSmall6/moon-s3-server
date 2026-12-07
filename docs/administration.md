@@ -22,6 +22,10 @@ Custom `x-amz-meta-*` values are validated and preserved in current metadata,
 historical version records and multipart initiation manifests. Use the matching
 admin version for the optional `user-metadata` storage field; older tools
 reject these extended records. See [custom metadata](metadata.md).
+Standard `Cache-Control`, `Content-Disposition`, `Content-Encoding`,
+`Content-Language` and `Expires` fields use the same validation and matching
+tool requirement. Object and bucket ACL records and bucket tag sets are also
+validated. Delete markers must not carry ACL, tag or metadata values.
 Object tags are also validated and preserved in metadata, versions and upload
 manifests. Use matching tools for the optional `tags` field; see [tagging](tagging.md).
 Keys over 117 UTF-8 bytes use SHA-256 filenames with original UTF-8 mappings
@@ -48,8 +52,9 @@ are described in [inventory and integrity](storage-index.md). The derived SQLite
 inventory is excluded from backups and rebuilt from storage at startup.
 
 Backups include empty buckets, object content and metadata, all historical versions
-and delete markers, versioning settings, bucket policies, bucket CORS rules, creation records,
-unfinished multipart uploads, and pending webhook deliveries. They preserve file and directory modification
+and delete markers, versioning settings, bucket policies, bucket and object ACLs,
+bucket tag sets, bucket CORS rules, creation records, unfinished multipart uploads,
+and pending webhook deliveries. They preserve file and directory modification
 times, including the fallback creation time used by older buckets. The process
 lock and environment variables, including credentials, are excluded. Save server
 configuration and credentials separately through your usual secure process.

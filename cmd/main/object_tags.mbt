@@ -1,12 +1,21 @@
 ///|
+fn utf16_code_units(value : String) -> Int32 {
+  let mut size = 0
+  for character in value.to_array() {
+    size += if character.to_int() > 65535 { 2 } else { 1 }
+  }
+  size
+}
+
+///|
 fn valid_tags(values : Map[String, String]) -> Bool {
   if values.length() > 10 {
     return false
   }
   for key, value in values {
     if key.is_empty() ||
-      key.length() > 128 ||
-      value.length() > 256 ||
+      utf16_code_units(key) > 128 ||
+      utf16_code_units(value) > 256 ||
       key.to_lower().has_prefix("aws:") ||
       [key, value].any(text => {
         text

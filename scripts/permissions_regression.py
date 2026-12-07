@@ -47,9 +47,11 @@ def main():
                 denied(scoped, "GET", "/metrics")
                 denied(scoped, "HEAD", "/metrics")
                 denied(scoped, "PUT", "/new-bucket")
-                for selector in ["policy", "versioning", "cors"]:
+                for selector in ["policy", "policyStatus", "versioning", "cors", "acl"]:
                     for method in ["GET", "PUT", "DELETE"]:
                         denied(scoped, method, "/target-bucket?" + selector, b"{}" if method == "PUT" else b"")
+                for method in ["GET", "PUT", "DELETE"]:
+                    denied(scoped, method, "/target-bucket?tagging", b"<Tagging><TagSet/></Tagging>" if method == "PUT" else b"")
                 denied(scoped, "DELETE", "/target-bucket")
                 denied(scoped, "GET", "/private-bucket/key")
                 denied(scoped, "PUT", "/private-bucket/key", b"bad")
@@ -59,6 +61,13 @@ def main():
                 scoped.request("GET", "/healthz")
             denied(reader, "GET", "/source-bucket-extra/key")
             denied(reader, "PUT", "/source-bucket/key", b"bad")
+            denied(reader, "PUT", "/source-bucket/acl-header", b"bad", headers={"x-amz-acl": "public-read"})
+            denied(writer, "PUT", "/target-bucket/acl-header", b"bad", headers={"x-amz-acl": "public-read"})
+            denied(bridge, "PUT", "/target-bucket/acl-copy", headers={
+                "x-amz-copy-source": "/source-bucket/key", "x-amz-acl": "public-read"})
+            denied(bridge, "PUT", "/target-bucket/grant-copy", headers={
+                "x-amz-copy-source": "/source-bucket/key",
+                "x-amz-grant-read": 'uri="http://acs.amazonaws.com/groups/global/AllUsers"'})
             denied(reader, "DELETE", "/source-bucket/key?versionId=" + version_id)
             denied(reader, "POST", "/source-bucket?delete", b"<Delete><Object><Key>key</Key></Object></Delete>")
             denied(reader, "POST", "/source-bucket/new-upload?uploads")

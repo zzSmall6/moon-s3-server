@@ -316,6 +316,7 @@ async fn put_object(
   bucket : String,
   key : String,
   body : Bytes,
+  acl : String,
   conn : ResponseConnection,
   staged? : RequestBody,
 ) -> Unit {
@@ -336,6 +337,17 @@ async fn put_object(
   let content_type = match header(request.headers, "content-type") {
     "" => "application/octet-stream"
     value => value
+  }
+  let http_metadata = request_object_http_metadata(request)
+  if !valid_object_http_metadata(http_metadata) {
+    send_error(
+      conn,
+      400,
+      "InvalidArgument",
+      "Cache-Control, Content-Disposition, Content-Encoding, Content-Language and Expires must be printable with at most 8192 bytes in total.",
+      config.cors_origin,
+    )
+    return
   }
   try {
     let size = match staged {
@@ -371,6 +383,8 @@ async fn put_object(
         content_type,
         user_metadata=request_user_metadata(request).unwrap(),
         tags=request_tags(request).unwrap(),
+        acl~,
+        http_metadata~,
       ),
     )
   } catch {
@@ -450,9 +464,29 @@ async fn get_object(
     Some(snapshot) => snapshot
     None => return
   }
+  let (_, query_text) = @core.split_raw_path(request.path)
+  let (response_content_type, response_metadata) = match
+    response_header_overrides(@core.query_pairs(query_text)) {
+    Some(overrides) => overrides
+    None => {
+      snapshot.file.close()
+      send_error(
+        conn,
+        400,
+        "InvalidArgument",
+        "Response header overrides contain invalid or excessive values.",
+        config.cors_origin,
+      )
+      return
+    }
+  }
   let file = snapshot.file
   let etag = snapshot.etag
-  let content_type = snapshot.content_type
+  let content_type = if response_content_type.is_empty() {
+    snapshot.content_type
+  } else {
+    response_content_type
+  }
   if snapshot.tag_count > 0 {
     conn.operation_headers[@http.CaseInsensitiveString("x-amz-tagging-count")] = snapshot.tag_count.to_string()
   }
@@ -463,6 +497,18 @@ async fn get_object(
   let modified = snapshot.modified
   if !check_read_precondition(config, request, etag, modified, conn) {
     return
+  }
+  apply_object_http_metadata_headers(conn, snapshot.http_metadata)
+  apply_object_http_metadata_headers(conn, response_metadata)
+  if header(request.headers, "x-amz-checksum-mode") == "ENABLED" &&
+    !snapshot.sha256.is_empty() {
+    match sha256_base64(snapshot.sha256) {
+      Some(checksum) =>
+        conn.operation_headers[@http.CaseInsensitiveString(
+          "x-amz-checksum-sha256",
+        )] = checksum
+      None => ()
+    }
   }
   let size = file.size()
   let if_range = header(request.headers, "if-range")
@@ -547,6 +593,16 @@ async fn delete_object(
   key : String,
   conn : ResponseConnection,
 ) -> Unit {
+  if !@fs.exists(objects_dir(config, bucket)) {
+    send_error(
+      conn,
+      404,
+      "NoSuchBucket",
+      "The bucket does not exist.",
+      config.cors_origin,
+    )
+    return
+  }
   let handled = delete_version(config, request, bucket, key, conn) catch {
     error => {
       storage_error(config, conn, error)
@@ -599,6 +655,7 @@ async fn remove_unversioned_object(
 async fn create_bucket(
   config : Config,
   bucket : String,
+  acl : String,
   conn : ResponseConnection,
 ) -> Unit {
   if !@core.valid_bucket_name(bucket) {
@@ -625,6 +682,27 @@ async fn create_bucket(
   @fs.mkdir(path, recursive=true, allow_exist=true)
   @fs.mkdir(objects_dir(config, bucket), recursive=true, allow_exist=true)
   @fs.write_file(path + "/.created", (@env.now() / 1000UL).to_string())
+  if acl != "" {
+    let parsed = match parse_acl_value(acl) {
+      Some(parsed) => parsed
+      None => {
+        send_error(
+          conn,
+          400,
+          "InvalidArgument",
+          "Invalid bucket ACL.",
+          config.cors_origin,
+        )
+        return
+      }
+    }
+    save_bucket_acl(config, bucket, parsed) catch {
+      error => {
+        storage_error(config, conn, error)
+        return
+      }
+    }
+  }
   conn.send_response(200, "OK", extra_headers={
     "Access-Control-Allow-Origin": config.cors_origin,
   })
@@ -1068,15 +1146,19 @@ async fn handle_request(
     return
   }
   let request_body = payload.data
-  if !authorize(
-      config,
-      request,
-      raw_path,
-      params,
-      request_body,
-      digest=payload.sha256,
-    ) &&
-    !public_read_candidate(config, request, raw_path, params) {
+  let authenticated = authorize(
+    config,
+    request,
+    raw_path,
+    params,
+    request_body,
+    digest=payload.sha256,
+  )
+  let public_object = !authenticated &&
+    public_read_candidate(config, request, raw_path, params)
+  let public_bucket = !authenticated &&
+    public_bucket_candidate(config, request, raw_path, params)
+  if !authenticated && !public_object && !public_bucket {
     send_error(
       conn,
       403,
@@ -1086,7 +1168,8 @@ async fn handle_request(
     )
     return
   }
-  if !public_read_candidate(config, request, raw_path, params) &&
+  if !public_object &&
+    !public_bucket &&
     !request_permission(config, request, raw_path, params) {
     send_error(
       conn,
@@ -1161,6 +1244,40 @@ async fn handle_request(
     )
     return
   }
+  let (acl_header_present, requested_acl) = request_acl(request)
+  if !acl_headers_authorized(config, request) {
+    send_error(
+      conn,
+      403,
+      "AccessDenied",
+      "ACL headers must be signed.",
+      config.cors_origin,
+    )
+    return
+  }
+  if acl_header_present && !acl_operation(request, raw_path, params) {
+    send_error(
+      conn,
+      400,
+      "InvalidRequest",
+      "A canned ACL is not valid for this operation.",
+      config.cors_origin,
+    )
+    return
+  }
+  let request_acl_value = match requested_acl {
+    Some(acl) => acl_value(acl)
+    None => {
+      send_error(
+        conn,
+        400,
+        "InvalidArgument",
+        "Unknown canned ACL.",
+        config.cors_origin,
+      )
+      return
+    }
+  }
   if unsupported_query(params) || unsupported_headers(request) {
     send_error(
       conn,
@@ -1230,6 +1347,20 @@ async fn handle_request(
       return
     }
   }
+  let request_checksum = header(request.headers, "x-amz-checksum-sha256")
+  if !request_checksum.is_empty() ||
+    header(request.headers, "x-amz-sdk-checksum-algorithm") == "SHA256" {
+    if sha256_base64(payload.sha256) != Some(request_checksum) {
+      send_error(
+        conn,
+        400,
+        "BadDigest",
+        "SHA-256 checksum does not match the request body.",
+        config.cors_origin,
+      )
+      return
+    }
+  }
   if raw_path == "/metrics" {
     if !(request.meth is Get || request.meth is Head) || !params.is_empty() {
       send_error(
@@ -1262,6 +1393,8 @@ async fn handle_request(
   let multipart = is_multipart_request(params)
   let locked = multipart ||
     @core.query_value(params, "tagging") is Some(_) ||
+    @core.query_value(params, "acl") is Some(_) ||
+    @core.query_value(params, "attributes") is Some(_) ||
     !(request.meth is Get && key is Some(_))
   if locked {
     config.mutation_lock.acquire()
@@ -1270,8 +1403,8 @@ async fn handle_request(
   if bucket is None &&
     params.any(param => {
       [
-        "cors", "versioning", "versions", "versionId", "policy", "location", "delete",
-        "tagging",
+        "cors", "versioning", "versions", "versionId", "policy", "policyStatus",
+        "location", "delete", "tagging", "acl", "attributes",
       ].contains(param.name)
     }) {
     send_error(
@@ -1317,6 +1450,24 @@ async fn handle_request(
         )
         return
       }
+      if public_bucket {
+        let allowed = load_bucket_acl(config, name) catch {
+          error => {
+            storage_error(config, conn, error)
+            return
+          }
+        }
+        if !acl_value_public_read(acl_value(allowed)) {
+          send_error(
+            conn,
+            403,
+            "AccessDenied",
+            "Anonymous bucket listing is not permitted.",
+            config.cors_origin,
+          )
+          return
+        }
+      }
       if key is Some(object_key) && !valid_object_key(object_key) {
         send_error(
           conn,
@@ -1327,7 +1478,49 @@ async fn handle_request(
         )
         return
       }
+      if @core.query_value(params, "acl") is Some(_) {
+        if key is Some(_) {
+          handle_object_acl(
+            config, request, name, key, params, request_body, conn,
+          ) catch {
+            error => storage_error(config, conn, error)
+          }
+        } else {
+          handle_bucket_acl(
+            config, request, name, key, params, request_body, conn,
+          ) catch {
+            error => storage_error(config, conn, error)
+          }
+        }
+        return
+      }
+      if @core.query_value(params, "attributes") is Some(_) {
+        if key is None {
+          send_error(
+            conn,
+            400,
+            "InvalidRequest",
+            "Object attributes require an object key.",
+            config.cors_origin,
+          )
+        } else {
+          handle_object_attributes(
+            config, request, name, key, params, request_body, conn,
+          ) catch {
+            error => storage_error(config, conn, error)
+          }
+        }
+        return
+      }
       if @core.query_value(params, "tagging") is Some(_) {
+        if key is None {
+          handle_bucket_tags(
+            config, request, name, key, params, request_body, conn,
+          ) catch {
+            error => storage_error(config, conn, error)
+          }
+          return
+        }
         if params.any(param => {
             !["tagging", "versionId", "x-id"].contains(param.name) &&
             !param.name.has_prefix("X-Amz-")
@@ -1382,7 +1575,8 @@ async fn handle_request(
       }
       let selectors = params.filter(param => {
         [
-          "cors", "versioning", "versions", "versionId", "policy", "location", "delete",
+          "cors", "versioning", "versions", "versionId", "policy", "policyStatus",
+          "location", "delete", "acl",
         ].contains(param.name)
       })
       if selectors.length() > 1 ||
@@ -1489,6 +1683,14 @@ async fn handle_request(
         }
         return
       }
+      if @core.query_value(params, "policyStatus") is Some(_) {
+        handle_bucket_policy_status(
+          config, request, name, key, params, request_body, conn,
+        ) catch {
+          error => storage_error(config, conn, error)
+        }
+        return
+      }
       if @core.query_value(params, "versions") is Some(_) {
         if multipart {
           send_error(
@@ -1555,7 +1757,7 @@ async fn handle_request(
               }
               conn.end_response()
             }
-            Put => create_bucket(config, name, conn)
+            Put => create_bucket(config, name, request_acl_value, conn)
             Delete => delete_bucket(config, name, conn)
             _ =>
               send_error(
@@ -1594,6 +1796,7 @@ async fn handle_request(
                   name,
                   object_key,
                   request_body,
+                  request_acl_value,
                   conn,
                   staged=payload,
                 )

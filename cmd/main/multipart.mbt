@@ -5,6 +5,8 @@ struct MultipartUpload {
   content_type : String
   user_metadata : String
   tags : String
+  acl : String
+  http_metadata : ObjectHttpMetadata
   initiated : Int64
 }
 
@@ -59,6 +61,8 @@ async fn load_upload(
     user_metadata: stored_user_metadata(
       upload_dir(config, bucket, id) + "/manifest",
     ),
+    acl: stored_acl(text),
+    http_metadata: stored_object_http_metadata(text),
   })
 }
 
@@ -154,6 +158,18 @@ async fn initiate_upload(
     "" => "application/octet-stream"
     value => value
   }
+  let http_metadata = request_object_http_metadata(request)
+  if !valid_object_http_metadata(http_metadata) {
+    @fs.rmdir(directory, recursive=true, allow_missing=true)
+    send_error(
+      conn,
+      400,
+      "InvalidArgument",
+      "Cache-Control, Content-Disposition, Content-Encoding, Content-Language and Expires must be printable with at most 8192 bytes in total.",
+      config.cors_origin,
+    )
+    return
+  }
   @fs.write_file(
     directory + "/manifest",
     "key=" +
@@ -164,7 +180,14 @@ async fn initiate_upload(
     (@env.now() / 1000UL).to_string() +
     "\n" +
     user_metadata_record(request_user_metadata(request).unwrap()) +
-    tags_record(request_tags(request).unwrap()),
+    tags_record(request_tags(request).unwrap()) +
+    acl_record(
+      match request_acl(request) {
+        (_, Some(acl)) => acl_value(acl)
+        (_, None) => ""
+      },
+    ) +
+    object_http_metadata_record(http_metadata),
     sync=Full,
   )
   send_xml(
@@ -452,6 +475,8 @@ async fn complete_upload(
     upload.content_type,
     user_metadata=upload.user_metadata,
     tags=upload.tags,
+    acl=upload.acl,
+    http_metadata=upload.http_metadata,
     upload_id=upload.id,
     event_name="ObjectCreated:CompleteMultipartUpload",
   )

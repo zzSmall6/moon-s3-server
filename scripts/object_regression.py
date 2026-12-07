@@ -57,6 +57,12 @@ def main():
             try:
                 wait_healthy(server)
 
+                for method in ["GET", "HEAD", "DELETE"]:
+                    status, _, body = request(method, "/missing-bucket/object")
+                    assert status == 404, (method, status, body)
+                    if method != "HEAD":
+                        assert ET.fromstring(body).findtext("Code") == "NoSuchBucket", (method, body)
+
                 before_creation = int(time.time())
                 assert request("PUT", "/download-bucket")[0] == 200
                 namespace = {"s3": "http://s3.amazonaws.com/doc/2006-03-01/"}

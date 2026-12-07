@@ -10,7 +10,8 @@ path-style URLs.
 
 - Bucket/object CRUD, batch delete, indexed ListObjects V1/V2, Range and conditional requests.
 - SigV4, presigned URLs, multiple access keys and per-key bucket permissions.
-- Resumable multipart uploads, UploadPartCopy, versioning, server-side copy, metadata and [object tags](docs/tagging.md).
+- Resumable multipart uploads, UploadPartCopy, versioning, server-side copy, metadata, [tags](docs/tagging.md), ACLs, object attributes and standard HTTP metadata.
+- Bucket tags, policy-status reporting, response header overrides and SHA-256 checksum request/response support.
 - Bucket payload quotas, bounded disk staging and a configurable free-space reserve.
 - Bucket CORS, restricted public-read policies and durable event webhooks.
 - Transaction recovery, SHA-256 integrity patrol, offline backup/restore, CLI and Web console.
@@ -55,7 +56,7 @@ and selected Ceph cases. Use SigV4, path-style addressing and optional
 checksums set to `when_required`; see the [exact API boundary](docs/compatibility.md).
 
 - One process per data directory; no distributed storage or online backup.
-- No general IAM/ACL, encryption, STS or AWS streaming signatures.
+- No general IAM, encryption, STS or AWS streaming signatures. ACLs cover the owner, `AllUsers` and `AuthenticatedUsers` with the standard five permissions.
 - Object keys: 1–1024 UTF-8 bytes. Custom metadata: 2 KiB of ASCII key/value data.
 - Request bodies default to 64 MiB (configurable up to 512 MiB); use multipart for larger objects.
 - Process-crash recovery is tested on Linux; power-loss durability and sustained-load guarantees are outside the acceptance scope.

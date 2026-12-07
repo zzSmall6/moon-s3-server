@@ -210,7 +210,7 @@ fn valid_cors_rules(rules : Array[CorsRule]) -> Bool {
       return false
     }
     if rule.id is Some(id) {
-      if id.is_empty() || id.length() > 255 || ids.contains(id) {
+      if id.is_empty() || utf16_code_units(id) > 255 || ids.contains(id) {
         return false
       }
       ids[id] = true

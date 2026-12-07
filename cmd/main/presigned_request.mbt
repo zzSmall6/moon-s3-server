@@ -25,9 +25,6 @@ fn authorize_presigned(
   let auth_params : Map[String, String] = Map([])
   let canonical_params : Array[@core.QueryParam] = []
   for param in params {
-    if param.name.has_prefix("response-") {
-      return false
-    }
     if param.name.to_lower().has_prefix("x-amz-") {
       if auth_params.contains(param.name) {
         return false
@@ -59,6 +56,7 @@ fn authorize_presigned(
   let scope_parts = credential.split("/").map(part => part.to_owned()).collect()
   if scope_parts.length() != 5 ||
     scope_parts[0] != access_key ||
+    scope_parts[1].length() != 8 ||
     scope_parts[1][:] != date[:8] ||
     scope_parts[2].is_empty() ||
     scope_parts[3] != "s3" ||

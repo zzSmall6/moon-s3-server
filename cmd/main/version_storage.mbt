@@ -8,6 +8,8 @@ struct ObjectVersion {
   content_type : String
   user_metadata : String
   tags : String
+  acl : String
+  http_metadata : ObjectHttpMetadata
   sha256 : String
   modified : Int64
   size : Int64
@@ -100,7 +102,8 @@ async fn object_versions(
         }
         if ![
             "version-id", "order", "delete-marker", "etag", "content-type", "modified",
-            "user-metadata", "sha256", "tags",
+            "user-metadata", "sha256", "tags", "acl", "cache-control", "content-disposition",
+            "content-encoding", "content-language", "expires",
           ].contains(name) ||
           fields.contains(name) {
           raise Failure("Invalid or duplicate version field: \{record}")
@@ -110,7 +113,13 @@ async fn object_versions(
       if fields.length() -
         (if fields.contains("user-metadata") { 1 } else { 0 }) -
         (if fields.contains("sha256") { 1 } else { 0 }) -
-        (if fields.contains("tags") { 1 } else { 0 }) !=
+        (if fields.contains("tags") { 1 } else { 0 }) -
+        (if fields.contains("acl") { 1 } else { 0 }) -
+        (if fields.contains("cache-control") { 1 } else { 0 }) -
+        (if fields.contains("content-disposition") { 1 } else { 0 }) -
+        (if fields.contains("content-encoding") { 1 } else { 0 }) -
+        (if fields.contains("content-language") { 1 } else { 0 }) -
+        (if fields.contains("expires") { 1 } else { 0 }) !=
         6 {
         raise Failure("Incomplete version record: \{record}")
       }
@@ -129,6 +138,8 @@ async fn object_versions(
       let content_type = meta_value(text, "content-type")
       let user_metadata = stored_user_metadata(record)
       let tags = stored_tags(record)
+      let acl = stored_acl(text)
+      let http_metadata = stored_object_http_metadata(text)
       let sha256 = stored_checksum(text)
       if (
           marker == "true" &&
@@ -138,6 +149,8 @@ async fn object_versions(
             !content_type.is_empty() ||
             !user_metadata.is_empty() ||
             !tags.is_empty() ||
+            !acl.is_empty() ||
+            !object_http_metadata_record(http_metadata).is_empty() ||
             !sha256.is_empty()
           )
         ) ||
@@ -158,6 +171,8 @@ async fn object_versions(
         content_type,
         user_metadata,
         tags,
+        acl,
+        http_metadata,
         sha256,
         size,
       })
@@ -179,6 +194,8 @@ async fn legacy_version(
   }
   let (etag, content_type) = object_meta(config, bucket, key)
   let user_metadata = stored_user_metadata(meta_file(config, bucket, key))
+  let text = read_text(meta_file(config, bucket, key))
+  let http_metadata = stored_object_http_metadata(text)
   Some({
     id: "null",
     storage: "",
@@ -188,7 +205,9 @@ async fn legacy_version(
     content_type,
     user_metadata,
     tags: stored_tags(meta_file(config, bucket, key)),
-    sha256: stored_checksum(read_text(meta_file(config, bucket, key))),
+    acl: stored_acl(text),
+    http_metadata,
+    sha256: stored_checksum(text),
     modified: file_modified(path),
     size: @fs.file_size(path),
   })
@@ -272,6 +291,8 @@ fn version_record(version : ObjectVersion) -> String {
   "\n" +
   user_metadata_record(version.user_metadata) +
   tags_record(version.tags) +
+  acl_record(version.acl) +
+  object_http_metadata_record(version.http_metadata) +
   checksum_record(version.sha256)
 }
 
@@ -332,6 +353,8 @@ async fn refresh_current_version(
       "\n" +
       user_metadata_record(version.user_metadata) +
       tags_record(version.tags) +
+      acl_record(version.acl) +
+      object_http_metadata_record(version.http_metadata) +
       checksum_record(version.sha256),
       sync=Full,
     )
@@ -383,6 +406,8 @@ async fn commit_version(
   content_type : String,
   user_metadata~ : String = "",
   tags~ : String = "",
+  acl~ : String = "",
+  http_metadata~ : ObjectHttpMetadata = empty_object_http_metadata(),
   marker~ : Bool = false,
   upload_id? : String,
   event_name~ : String = "ObjectCreated:Put",
@@ -425,6 +450,8 @@ async fn commit_version(
     content_type,
     user_metadata,
     tags,
+    acl,
+    http_metadata,
     sha256: if marker {
       ""
     } else {

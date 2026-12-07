@@ -62,17 +62,21 @@ def storage_safety(directory):
         path = "/safety-bucket/original"
         original = b"original"
         assert call("PUT", path, original)[0] == 200
-        for parameter in ["acl", "retention", "legal-hold", "torrent", "unknown"]:
+        for parameter in ["retention", "legal-hold", "torrent", "unknown"]:
             for method in ["GET", "PUT", "DELETE"]:
                 error(call(method, path + "?" + parameter, b"<Tagging/>" if method == "PUT" else b""),
                       501, "NotImplemented")
                 assert call("GET", path)[2] == original
+        assert call("GET", path + "?acl")[0] == 200
+        error(call("PUT", path + "?acl", b"<Tagging/>"), 400, "MalformedACLError")
+        error(call("DELETE", path + "?acl"), 400, "InvalidRequest")
+        assert call("PUT", "/safety-bucket/acl-public", b"replacement", {"x-amz-acl": "public-read"})[0] == 200
+        error(call("PUT", path, b"replacement", {"x-amz-acl": "unknown"}), 400, "InvalidArgument")
+        error(call("PUT", path, b"replacement", {"x-amz-checksum-sha256": "invalid"}), 400, "BadDigest")
         error(call("DELETE", path + "?prefix=ignored"), 400, "InvalidRequest")
         for headers in [{"x-amz-server-side-encryption": "AES256"},
                         {"x-amz-server-side-encryption": "aws:kms"},
-                        {"x-amz-server-side-encryption-customer-algorithm": "AES256"},
-                        {"x-amz-acl": "public-read"},
-                        {"x-amz-checksum-sha256": "invalid"}]:
+                        {"x-amz-server-side-encryption-customer-algorithm": "AES256"}]:
             error(call("PUT", path, b"replacement", headers), 501, "NotImplemented")
             assert call("GET", path)[2] == original
         error(call("PUT", path, b"bad", {"content-md5": "AAAAAAAAAAAAAAAAAAAAAA=="}), 400, "BadDigest")
