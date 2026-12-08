@@ -185,6 +185,17 @@ async fn handle_object_attributes(
     Some(id) => versions.filter(version => version.id == id).get(0)
     None => versions.get(0)
   }
+  if selected is Some(version) && (id is Some(_) || !version.storage.is_empty()) {
+    conn.set_version(Some(version.id))
+  }
+  if selected is Some(version) && version.marker {
+    conn.operation_headers[@http.CaseInsensitiveString("x-amz-delete-marker")] = "true"
+    if id is Some(_) {
+      conn.operation_headers[@http.CaseInsensitiveString("Last-Modified")] = http_time(
+        version.modified,
+      )
+    }
+  }
   let version = match selected {
     Some(version) if !version.marker => version
     _ => {
@@ -208,9 +219,6 @@ async fn handle_object_attributes(
       return
     }
   }
-  if id is Some(_) || !version.storage.is_empty() {
-    conn.set_version(Some(version.id))
-  }
   conn.operation_headers[@http.CaseInsensitiveString("Last-Modified")] = http_time(
     version.modified,
   )
@@ -228,21 +236,30 @@ async fn handle_object_attributes(
     }
   }
   if attributes.contains("objectparts") {
-    let parts_count = match version.etag.split_once("-") {
-      Some((_, count)) =>
-        match parse_list_number(Some(count.to_owned()), 0) {
-          Some(value) => value
-          None => 1
-        }
-      None => 1
-    }
+    let parts_count = etag_parts_count(version.etag).unwrap_or(1)
+    let stored_parts = stored_version_parts(config, bucket, key, version)
+    let (parts, truncated, next_marker) = paginate_object_parts(
+      stored_parts, part_marker, max_parts,
+    )
     xml += "<ObjectParts><PartsCount>" +
       parts_count.to_string() +
       "</PartsCount><PartNumberMarker>" +
       part_marker.to_string() +
-      "</PartNumberMarker><MaxParts>" +
+      "</PartNumberMarker><NextPartNumberMarker>" +
+      next_marker.to_string() +
+      "</NextPartNumberMarker><MaxParts>" +
       max_parts.to_string() +
-      "</MaxParts><IsTruncated>false</IsTruncated></ObjectParts>"
+      "</MaxParts><IsTruncated>" +
+      truncated.to_string() +
+      "</IsTruncated>"
+    for part in parts {
+      xml += "<Part><PartNumber>" +
+        part.number.to_string() +
+        "</PartNumber><Size>" +
+        part.size.to_string() +
+        "</Size></Part>"
+    }
+    xml += "</ObjectParts>"
   }
   if attributes.contains("storageclass") {
     xml += "<StorageClass>STANDARD</StorageClass>"

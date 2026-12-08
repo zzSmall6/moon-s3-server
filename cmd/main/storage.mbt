@@ -135,10 +135,17 @@ async fn recover_object(config : Config, bucket : String, key : String) -> Unit 
           @fs.rename(path + ".pending", path, replace=true)
         }
       }
+      let parts = object_parts_file(config, bucket, key)
+      if @fs.exists(parts + ".pending") {
+        @fs.rename(parts + ".pending", parts, replace=true)
+      } else {
+        @fs.remove(parts, allow_missing=true)
+      }
     }
     RemoveObject => {
       @fs.remove(content, allow_missing=true)
       @fs.remove(metadata, allow_missing=true)
+      @fs.remove(object_parts_file(config, bucket, key), allow_missing=true)
     }
   }
   sync_directory(objects_dir(config, bucket))
@@ -180,6 +187,7 @@ async fn prepare_object(config : Config, bucket : String, key : String) -> Unit 
       meta_file(config, bucket, key) + ".pending",
       object_file(config, bucket, key) + ".txn.tmp",
       object_file(config, bucket, key) + ".event.pending",
+      object_parts_file(config, bucket, key) + ".pending",
     ] {
     @fs.remove(path, allow_missing=true)
   }
@@ -219,6 +227,7 @@ async fn commit_object(
   tags~ : String = "",
   acl~ : String = "",
   http_metadata~ : ObjectHttpMetadata = empty_object_http_metadata(),
+  parts~ : Array[ObjectPart] = [],
   upload_id? : String,
   event_name~ : String = "ObjectCreated:Put",
 ) -> String? {
@@ -234,11 +243,17 @@ async fn commit_object(
         tags~,
         acl~,
         http_metadata~,
+        parts~,
         upload_id?,
         event_name~,
       ),
     )
   }
+  @fs.write_file(
+    object_parts_file(config, bucket, key) + ".pending",
+    object_parts_record(etag, parts),
+    sync=Full,
+  )
   @fs.write_file(
     meta_file(config, bucket, key) + ".pending",
     "etag=" +
@@ -324,6 +339,14 @@ async fn recover_bucket(config : Config, bucket : String) -> Unit {
       abandoned.push(directory + "/" + entry)
     } else if entry.has_suffix(".meta.acl.tmp") {
       abandoned.push(directory + "/" + entry)
+    } else if entry.has_suffix(".parts.pending") {
+      abandoned.push(directory + "/" + entry)
+    } else if entry.has_suffix(".parts") {
+      let encoded = entry[:entry.length() - 6].to_owned()
+      if !@fs.exists(directory + "/" + encoded + ".meta") ||
+        !@fs.exists(directory + "/" + encoded + ".object") {
+        abandoned.push(directory + "/" + entry)
+      }
     }
   }
   for path in abandoned {
@@ -337,6 +360,17 @@ async fn recover_bucket(config : Config, bucket : String) -> Unit {
       ignore(stored_acl(text))
       ignore(stored_checksum(text))
       ignore(stored_object_http_metadata(text))
+      let encoded = entry[:entry.length() - 5].to_owned()
+      let parts = directory + "/" + encoded + ".parts"
+      if @fs.exists(parts) {
+        ignore(
+          read_object_parts(
+            parts,
+            meta_value(text, "etag"),
+            @fs.file_size(directory + "/" + encoded + ".object"),
+          ),
+        )
+      }
     }
   }
   let uploads = bucket_dir(config, bucket) + "/.uploads"
@@ -367,6 +401,15 @@ async fn recover_bucket(config : Config, bucket : String) -> Unit {
       }
       let versions = object_versions(config, bucket, key)
       for version in versions {
+        if !version.marker {
+          let parts = version_dir(config, bucket, key) +
+            "/" +
+            version.storage +
+            "/parts"
+          if @fs.exists(parts) {
+            ignore(read_object_parts(parts, version.etag, version.size))
+          }
+        }
         @fs.remove(
           version_dir(config, bucket, key) +
           "/" +

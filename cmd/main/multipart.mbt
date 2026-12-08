@@ -363,6 +363,7 @@ async fn complete_upload(
   }
   let directory = upload_dir(config, bucket, upload.id)
   let digests : Array[Byte] = []
+  let part_metadata : Array[ObjectPart] = []
   let mut previous = 0
   let mut total = 0L
   for (number, _) in parts {
@@ -426,6 +427,7 @@ async fn complete_upload(
     for byte in digest {
       digests.push(byte)
     }
+    part_metadata.push({ number, etag, size, })
   }
   let etag = @core.md5_hex(Bytes::from_array(digests).clamped_view()) +
     "-" +
@@ -477,6 +479,7 @@ async fn complete_upload(
     tags=upload.tags,
     acl=upload.acl,
     http_metadata=upload.http_metadata,
+    parts=part_metadata,
     upload_id=upload.id,
     event_name="ObjectCreated:CompleteMultipartUpload",
   )

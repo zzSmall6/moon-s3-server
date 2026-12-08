@@ -349,6 +349,7 @@ async fn copy_object(
       },
       acl=requested_acl,
       http_metadata~,
+      parts=[],
       event_name="ObjectCreated:Copy",
     ),
   )

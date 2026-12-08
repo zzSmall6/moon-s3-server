@@ -158,6 +158,22 @@ def main():
                     assert "Bucket tags exceed 32 KiB" in str(error)
                 else:
                     raise AssertionError("Oversized bucket tags must fail offline validation")
+                invalid_parts = base / "invalid.parts"
+                invalid_parts.write_text("etag=" + "0" * 32 + "-10001\n", encoding="utf-8")
+                try:
+                    storage_admin.validate_object_parts(invalid_parts, "0" * 32 + "-10001", 0)
+                except storage_admin.AdminError as error:
+                    assert "Invalid object parts ETag" in str(error)
+                else:
+                    raise AssertionError("Object part counts above 10000 must fail offline validation")
+                invalid_parts.write_text(
+                    "etag=" + "0" * 32 + "-1\n1 " + "1" * 32 + "-1 0\n", encoding="utf-8")
+                try:
+                    storage_admin.validate_object_parts(invalid_parts, "0" * 32 + "-1", 0)
+                except storage_admin.AdminError as error:
+                    assert "Invalid object part ETag" in str(error)
+                else:
+                    raise AssertionError("Multipart-shaped part ETags must fail offline validation")
                 manifest_before = (root / "backup-bucket/.uploads" / upload / "manifest").read_bytes()
                 for transient in [".object.pending", ".object.txn", ".meta.tmp"]:
                     path = objects / ("invalid".encode().hex() + transient)

@@ -105,6 +105,12 @@ def aws_checks(binary, directory, endpoint, environment):
     run(aws + ["s3api", "complete-multipart-upload"] + options + ["--multipart-upload", json.dumps({"Parts": [{"ETag": part["ETag"], "PartNumber": 1}]})], environment)
     run(aws + ["s3api", "get-object", "--bucket", "aws-compat", "--key", "multipart.bin", directory / "multipart.bin"], environment)
     assert (directory / "multipart.bin").read_bytes() == source.read_bytes()
+    attributes = json.loads(run(aws + ["s3api", "get-object-attributes", "--bucket", "aws-compat",
+                                       "--key", "multipart.bin", "--object-attributes",
+                                       "ETag", "ObjectParts", "ObjectSize"], environment))
+    assert attributes["ObjectSize"] == source.stat().st_size
+    assert attributes["ObjectParts"]["TotalPartsCount"] == 1
+    assert attributes["ObjectParts"]["Parts"] == [{"PartNumber": 1, "Size": source.stat().st_size}]
     run(aws + ["s3api", "delete-objects", "--bucket", "aws-compat", "--delete",
                json.dumps({"Objects": [{"Key": key}, {"Key": "copy.bin"}, {"Key": "multipart.bin"}]})], environment)
     listing = json.loads(run(aws + ["s3api", "list-objects-v2", "--bucket", "aws-compat"], environment))

@@ -50,17 +50,20 @@ fn version_number(text : String) -> Int64? {
 }
 
 ///|
+fn valid_md5_etag(etag : String) -> Bool {
+  etag.length() == 32 &&
+  etag
+  .to_array()
+  .all(digit => (digit >= '0' && digit <= '9') || (digit >= 'a' && digit <= 'f'))
+}
+
+///|
 fn valid_version_etag(etag : String) -> Bool {
   let (digest, count) = match etag.split_once("-") {
     Some((digest, count)) => (digest.to_owned(), Some(count.to_owned()))
     None => (etag, None)
   }
-  if digest.length() != 32 ||
-    !digest
-    .to_array()
-    .all(digit => {
-      (digit >= '0' && digit <= '9') || (digit >= 'a' && digit <= 'f')
-    }) {
+  if !valid_md5_etag(digest) {
     return false
   }
   match count {
@@ -134,6 +137,7 @@ async fn object_versions(
         raise Failure("Invalid version record: \{base}/\{storage}")
       }
       let path = base + "/" + storage + "/content"
+      let parts_path = base + "/" + storage + "/parts"
       let etag = meta_value(text, "etag")
       let content_type = meta_value(text, "content-type")
       let user_metadata = stored_user_metadata(record)
@@ -151,7 +155,8 @@ async fn object_versions(
             !tags.is_empty() ||
             !acl.is_empty() ||
             !object_http_metadata_record(http_metadata).is_empty() ||
-            !sha256.is_empty()
+            !sha256.is_empty() ||
+            @fs.exists(parts_path)
           )
         ) ||
         (marker == "false" && !valid_version_etag(etag)) {
@@ -196,6 +201,7 @@ async fn legacy_version(
   let user_metadata = stored_user_metadata(meta_file(config, bucket, key))
   let text = read_text(meta_file(config, bucket, key))
   let http_metadata = stored_object_http_metadata(text)
+  let size = @fs.file_size(path)
   Some({
     id: "null",
     storage: "",
@@ -209,7 +215,7 @@ async fn legacy_version(
     http_metadata,
     sha256: stored_checksum(text),
     modified: file_modified(path),
-    size: @fs.file_size(path),
+    size,
   })
 }
 
@@ -316,9 +322,14 @@ async fn import_legacy_version(
   }
   @fs.mkdir(stage)
   copy_storage_file(object_file(config, bucket, key), stage + "/content")
+  let parts = object_parts_file(config, bucket, key)
+  if @fs.exists(parts) {
+    copy_storage_file(parts, stage + "/parts")
+  }
   @fs.write_file(stage + "/record", version_record(legacy), sync=Full)
   sync_directory(stage)
   @fs.rename(stage, base + "/" + new_version_storage())
+  @fs.remove(object_parts_file(config, bucket, key), allow_missing=true)
   sync_directory(base)
 }
 
@@ -331,6 +342,9 @@ async fn refresh_current_version(
   let versions = object_versions(config, bucket, key)
   let content = object_file(config, bucket, key)
   let metadata = meta_file(config, bucket, key)
+  let parts = object_parts_file(config, bucket, key)
+  @fs.remove(parts + ".pending", allow_missing=true)
+  @fs.remove(parts, allow_missing=true)
   if versions.is_empty() || versions[0].marker {
     @fs.remove(content, allow_missing=true)
     @fs.remove(metadata, allow_missing=true)
@@ -408,6 +422,7 @@ async fn commit_version(
   tags~ : String = "",
   acl~ : String = "",
   http_metadata~ : ObjectHttpMetadata = empty_object_http_metadata(),
+  parts~ : Array[ObjectPart] = [],
   marker~ : Bool = false,
   upload_id? : String,
   event_name~ : String = "ObjectCreated:Put",
@@ -439,6 +454,11 @@ async fn commit_version(
     @fs.rename(
       object_file(config, bucket, key) + ".pending",
       stage + "/content",
+    )
+    @fs.write_file(
+      stage + "/parts",
+      object_parts_record(etag, parts),
+      sync=Full,
     )
   }
   let version : ObjectVersion = {

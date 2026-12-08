@@ -189,6 +189,38 @@ def validate_acl_file(path):
     validate_acl_value(path.read_text(encoding="utf-8").strip())
 
 
+def validate_object_parts(path, etag, object_size):
+    require(path.stat().st_size <= 1048576, f"Object parts record exceeds 1 MiB: {path}")
+    lines = path.read_text(encoding="utf-8").splitlines()
+    require(lines and lines[0].startswith("etag=") and lines[0][5:] == etag,
+            f"Object parts ETag mismatch: {path}")
+    match = re.fullmatch(r"([0-9a-f]{32})(?:-([1-9][0-9]{0,4}))?", etag)
+    require(match, f"Invalid object parts ETag: {path}")
+    count = int(match[2]) if match[2] is not None else None
+    require(count is None or count <= 10000, f"Invalid object parts ETag: {path}")
+    parts = []
+    previous = 0
+    for line in lines[1:]:
+        fields = line.split(" ")
+        require(len(fields) == 3, f"Invalid object parts row: {path}")
+        number, part_etag, size = fields
+        require(re.fullmatch(r"[1-9][0-9]{0,3}", number) and int(number) <= 10000
+                and int(number) > previous, f"Invalid object part number: {path}")
+        require(re.fullmatch(r"[0-9a-f]{32}", part_etag), f"Invalid object part ETag: {path}")
+        require(re.fullmatch(r"0|[1-9][0-9]*", size), f"Invalid object part size: {path}")
+        previous = int(number)
+        parts.append((number, part_etag, int(size)))
+    if count is not None:
+        require(len(parts) == count, f"Object part count mismatch: {path}")
+        total = sum(size for _, _, size in parts)
+        require(total <= 9223372036854775807, f"Object part sizes overflow: {path}")
+        require(total == object_size,
+                f"Object part sizes do not match content: {path}")
+    else:
+        require(not parts, f"Single-part object has stored parts: {path}")
+    return parts
+
+
 def validate_bucket_tags(path):
     require(path.stat().st_size <= 32768, "Bucket tags exceed 32 KiB")
     text = path.read_text(encoding="utf-8")
@@ -434,14 +466,19 @@ def inspect_storage(root, entries):
                 require(re.fullmatch(r"[0-9a-f]{64}", parts[3]), f"Unfinished or invalid version directory: {name}; start the server to recover")
             require(record["kind"] == ("file" if len(parts) == 5 else "directory"), f"Invalid version storage entry: {name}")
             if len(parts) == 5:
-                require(parts[4] in ("record", "content"), f"Unknown version file: {name}")
+                require(parts[4] in ("record", "content", "parts"), f"Unknown version file: {name}")
         elif len(parts) == 3 and parts[1] == "objects":
             filename = parts[2]
             require(record["kind"] == "file", f"Expected an object file: {name}")
-            require(filename.endswith((".object", ".meta")),
+            require(filename.endswith((".object", ".meta", ".parts")),
                     f"Unfinished transaction or unknown file: {name}; start the server to recover, then stop it and retry")
             encoded, suffix = filename.rsplit(".", 1)
             stored_key(bucket, encoded)
+            if suffix == "parts":
+                require(f"{bucket}/objects/{encoded}.object" in entries
+                        and f"{bucket}/objects/{encoded}.meta" in entries,
+                        f"Object parts have no content or metadata: {name}")
+                continue
             companion = f"{bucket}/objects/{encoded}." + ("meta" if suffix == "object" else "object")
             require(companion in entries, f"Missing object content or metadata: {name}")
             if suffix == "object":
@@ -504,10 +541,12 @@ def inspect_storage(root, entries):
             require(re.fullmatch(r"[0-9]{1,19}", values["modified"]) and int(values["modified"]) <= 9223372036854775807, f"Invalid version time: {version_path}")
             require(values["delete-marker"] in ("true", "false"), f"Invalid delete marker: {version_path}")
             content = version_path + "/content"
+            parts_path = version_path + "/parts"
             if values["delete-marker"] == "true":
                 require(content not in entries and not values["etag"] and not values["content-type"]
                         and not values.get("user-metadata") and not values.get("sha256")
                         and not values.get("tags") and not values.get("acl")
+                        and parts_path not in entries
                         and not any(values.get(field) for field in HTTP_METADATA_FIELDS),
                         f"Invalid delete marker data: {version_path}")
                 marker_count += 1
@@ -522,6 +561,10 @@ def inspect_storage(root, entries):
                     require(int(values["etag"].rsplit("-", 1)[1]) <= 10000, f"Invalid version multipart ETag: {version_path}")
                     if "sha256" not in values:
                         warnings.append(f"Legacy multipart content has no stored SHA-256: {version_path}")
+                if parts_path in entries:
+                    validate_object_parts(root / parts_path, values["etag"], (root / content).stat().st_size)
+                elif "-" in values["etag"]:
+                    warnings.append(f"Legacy multipart content has no stored part metadata: {version_path}")
                 version_count += 1
             identities.add(values["version-id"])
             orders.add(int(values["order"]))
@@ -534,6 +577,8 @@ def inspect_storage(root, entries):
         metadata = f"{bucket}/objects/{encoded}.meta"
         if latest["delete-marker"] == "true":
             require(current not in entries and metadata not in entries, f"Delete marker has a live current object: {name}")
+            require(f"{bucket}/objects/{encoded}.parts" not in entries,
+                    f"Delete marker has a live parts cache: {name}")
         else:
             require(current in entries and metadata in entries, f"Missing current version cache: {name}")
             values = fields(root / metadata, ("etag", "content-type"), ("modified", "version-id"))
@@ -552,6 +597,14 @@ def inspect_storage(root, entries):
             require(digest_file(root / current) == digest_file(root / content), f"Current version content mismatch: {name}")
     for name in entries:
         parts = safe_path(name).parts
+        if len(parts) == 3 and parts[1] == "objects" and parts[2].endswith(".parts"):
+            encoded = parts[2][:-6]
+            metadata = f"{parts[0]}/objects/{encoded}.meta"
+            content = f"{parts[0]}/objects/{encoded}.object"
+            require(metadata in entries and content in entries,
+                    f"Object parts have no content or metadata: {name}")
+            values = fields(root / metadata, ("etag", "content-type"), ("modified", "version-id"))
+            validate_object_parts(root / name, values["etag"], (root / content).stat().st_size)
         if len(parts) == 3 and parts[1] == "objects" and parts[2].endswith(".meta"):
             values = fields(root / name, ("etag", "content-type"), ("modified", "version-id"))
             if "version-id" in values:

@@ -43,6 +43,8 @@ version. Multipart completion uses the bucket setting at completion time.
 - An ordinary GET/HEAD uses the latest version. A latest delete marker returns
   404 with `x-amz-delete-marker: true` and its version ID. A request selecting
   a delete marker returns 405 with the marker headers and Last-Modified.
+- GetObjectAttributes follows the same version selection and delete-marker
+  response headers, while data attributes are available only for live versions.
 - `DELETE /bucket/key?versionId=ID` permanently removes that version or marker.
   Removing the latest version exposes its predecessor. Missing IDs return 204;
   GET/HEAD of a missing ID returns NoSuchVersion.

@@ -11,7 +11,7 @@ New client versions need a new acceptance run.
 | Tool | Version / identity | Accepted workflow |
 | --- | --- | --- |
 | Python SDK | botocore 1.44.0, boto3 1.44.0 | Nine SDK suites; 100 MiB multipart SHA-256 round trip |
-| AWS CLI | 2.22.35, official Linux x86-64 archive | Bucket CRUD, file upload/download, ListObjectsV2, copy, presign, multipart completion, batch delete |
+| AWS CLI | 2.22.35, official Linux x86-64 archive | Bucket CRUD, file upload/download, ListObjectsV2, copy, presign, multipart completion, object attributes, batch delete |
 | MinIO `mc` | RELEASE.2025-04-16T18-13-26Z, commit `b00526b153a31b36767991a4f5ce2cced435ee8e` | TLS: `mb`, `cp --disable-multipart`, `cat`, `stat`, recursive `ls`, server-side copy, individual `rm`, `rb` |
 | Ceph `s3-tests` | commit `5b3987116eca0b4b8fa57d6b10f3db57bab196b6` | 50 original selected cases in `s3tests/functional/test_s3.py` |
 | Nginx | 1.28.0-alpine, immutable image digest in the lock file | TLS signing, raw URI preservation, presign, Range, header/URI/body rejection |
@@ -73,6 +73,12 @@ This configuration provides no evidence of IAM compatibility.
 | Integrity | Content-MD5 plus CRC32 and SHA-256 request checksum verification; stored SHA-256 response checksum | Other checksum algorithms and checksum trailers rejected |
 | Settings | Bucket CORS, enable/suspend versioning, bucket tags, restricted public-read policies, policy status, restricted bucket ACLs | General IAM, lifecycle, replication and encryption configuration outside the contract |
 
+`GetObjectAttributes` supports ETag, checksum, storage class, object size and
+multipart parts. New completions store bounded part sidecars; `ObjectParts`
+honors the max-parts and marker headers and reports total, next marker and
+truncation. Older multipart objects retain only their ETag count. Offline
+checks, backups and restores validate and preserve the sidecars.
+
 Batch deletion validates the entire document before deleting any object.
 After validation, entries execute sequentially under the mutation lock using
 the same durable per-object transactions and webhook events as individual
@@ -120,7 +126,8 @@ Verified for v0.1.2 source `7e90110` with `moonc v1.0.0-rc1` on Linux x86-64; se
 [delivery acceptance record](acceptance.md) for reports:
 
 - AWS CLI: upload/download bytes match, Unicode/space/plus keys round trip,
-  copy, presigned GET, multipart completion and batch cleanup succeed.
+  copy, presigned GET, multipart completion, `GetObjectAttributes` part rows
+  and batch cleanup succeed.
 - `mc`: TLS file round trip and server-side copy match bytes, listing/stat,
   individual deletion and bucket removal succeed.
 - Ceph: 33 selected cases pass, with zero failures, errors or skips. They

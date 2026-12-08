@@ -197,6 +197,8 @@ def main():
             assert document.findtext("{*}Checksum/{*}ChecksumSHA256") == digest
             assert document.findtext("{*}StorageClass") == "STANDARD"
             assert document.findtext("{*}ObjectSize") == str(len(payload))
+            assert document.findtext("{*}ObjectParts/{*}PartsCount") == "1"
+            assert document.find("{*}ObjectParts/{*}Part") is None
 
             # Policy status tracks the restricted public-read policy.
             rejected(lambda: client.request("GET", "/controls-bucket?policyStatus"), 404, "NoSuchBucketPolicy")

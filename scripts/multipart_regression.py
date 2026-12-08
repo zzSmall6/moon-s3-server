@@ -7,6 +7,7 @@ import os
 import pathlib
 import socket
 import subprocess
+import sys
 import tempfile
 import time
 import urllib.parse
@@ -170,6 +171,27 @@ def main():
                 assert metadata["ETag"] == expected_etag
                 assert metadata["Content-Type"] == "application/x-multipart-test"
                 assert request("GET", path, headers={"Range": f"bytes={len(first)-3}-{len(first)+4}"})[2] == first[-3:] + last[:5]
+                attributes = {"x-amz-object-attributes": "ObjectParts"}
+                status, _, body = request("GET", path + "?attributes", headers={**attributes, "x-amz-max-parts": "1"})
+                assert status == 200, (status, body)
+                document = ET.fromstring(body)
+                assert document.findtext("s3:ObjectParts/s3:PartsCount", namespaces=NS) == "2"
+                assert document.findtext("s3:ObjectParts/s3:NextPartNumberMarker", namespaces=NS) == "1"
+                assert document.findtext("s3:ObjectParts/s3:IsTruncated", namespaces=NS) == "true"
+                listed = document.findall("s3:ObjectParts/s3:Part", NS)
+                assert len(listed) == 1
+                assert listed[0].findtext("s3:PartNumber", namespaces=NS) == "1"
+                assert listed[0].findtext("s3:Size", namespaces=NS) == str(len(first))
+                status, _, body = request("GET", path + "?attributes", headers={
+                    **attributes, "x-amz-max-parts": "1", "x-amz-part-number-marker": "1"})
+                assert status == 200, (status, body)
+                document = ET.fromstring(body)
+                assert document.findtext("s3:ObjectParts/s3:NextPartNumberMarker", namespaces=NS) == "2"
+                assert document.findtext("s3:ObjectParts/s3:IsTruncated", namespaces=NS) == "false"
+                listed = document.findall("s3:ObjectParts/s3:Part", NS)
+                assert len(listed) == 1
+                assert listed[0].findtext("s3:PartNumber", namespaces=NS) == "2"
+                assert listed[0].findtext("s3:Size", namespaces=NS) == str(len(last))
                 assert not upload_directory.exists()
                 error(request("GET", path + "?uploadId=" + upload), 404, "NoSuchUpload")
                 server.kill()
@@ -177,6 +199,12 @@ def main():
                 server = start()
                 assert request("HEAD", path)[1]["ETag"] == expected_etag
                 assert request("GET", path)[2] == first + last
+                status, _, body = request("GET", path + "?attributes", headers=attributes)
+                assert status == 200, (status, body)
+                document = ET.fromstring(body)
+                listed = document.findall("s3:ObjectParts/s3:Part", NS)
+                assert [(part.findtext("s3:PartNumber", namespaces=NS), part.findtext("s3:Size", namespaces=NS))
+                        for part in listed] == [("1", str(len(first))), ("2", str(len(last)))]
 
                 aborted = initiate()
                 part(aborted, 1, b"discarded")
@@ -188,6 +216,33 @@ def main():
                 empty_etag = part(empty, 1, b"", "/" + bucket + "/empty")
                 assert complete(empty, [(1, empty_etag)], "/" + bucket + "/empty")[0] == 200
                 assert request("GET", "/" + bucket + "/empty")[2] == b""
+
+                versioned_bucket = "/multipart-versioned"
+                versioned_path = versioned_bucket + "/object"
+                assert request("PUT", versioned_bucket)[0] == 200
+                assert request("PUT", versioned_bucket + "?versioning",
+                               b"<VersioningConfiguration><Status>Enabled</Status></VersioningConfiguration>")[0] == 200
+                versioned_upload = initiate(versioned_path)
+                versioned_first = part(versioned_upload, 1, first, versioned_path)
+                versioned_last = part(versioned_upload, 2, last, versioned_path)
+                status, completed_headers, body = complete(
+                    versioned_upload, [(1, versioned_first), (2, versioned_last)], versioned_path)
+                assert status == 200, (status, body)
+                version_id = next(value for name, value in completed_headers.items() if name.lower() == "x-amz-version-id")
+                status, _, body = request("GET", versioned_path + "?attributes&versionId=" + version_id,
+                                          headers=attributes)
+                assert status == 200, (status, body)
+                document = ET.fromstring(body)
+                assert document.findtext("s3:ObjectParts/s3:PartsCount", namespaces=NS) == "2"
+                assert [(item.findtext("s3:PartNumber", namespaces=NS), item.findtext("s3:Size", namespaces=NS))
+                        for item in document.findall("s3:ObjectParts/s3:Part", NS)] == [
+                            ("1", str(len(first))), ("2", str(len(last)))]
+                assert request("PUT", versioned_path, b"replacement")[0] == 200
+                assert request("GET", versioned_path)[2] == b"replacement"
+                status, _, body = request("GET", versioned_path + "?attributes&versionId=" + version_id,
+                                          headers={"x-amz-object-attributes": "ObjectParts"})
+                assert status == 200, (status, body)
+                assert len(ET.fromstring(body).findall("s3:ObjectParts/s3:Part", NS)) == 2
 
                 pending = [initiate(), initiate(), initiate("/" + bucket + "/z")]
                 found = []
@@ -234,6 +289,10 @@ def main():
                 assert not orphan_directory.exists()
                 assert not list_uploads().findall("s3:Upload", NS)
                 assert request("GET", path)[2] == first + last
+                status, _, body = request("GET", versioned_path + "?attributes&versionId=" + version_id,
+                                          headers={"x-amz-object-attributes": "ObjectParts"})
+                assert status == 200, (status, body)
+                assert len(ET.fromstring(body).findall("s3:ObjectParts/s3:Part", NS)) == 2
                 print("Multipart HTTP regression passed: lifecycle, recovery, ETags, paging, concurrency, abort and expiry.")
 
                 if arguments.sdk:
@@ -261,6 +320,13 @@ def main():
                         result = client.complete_multipart_upload(**parameters, UploadId=sdk_upload, MultipartUpload={"Parts": parts})
                         assert result["ETag"].endswith('-10"')
                         assert client.head_object(**parameters)["ContentLength"] == 100 * 1024 * 1024
+                        attributes = client.get_object_attributes(
+                            **parameters, ObjectAttributes=["ObjectParts"], MaxParts=3)
+                        assert attributes["ObjectParts"]["TotalPartsCount"] == 10
+                        assert attributes["ObjectParts"]["IsTruncated"] is True
+                        assert attributes["ObjectParts"]["NextPartNumberMarker"] == 3
+                        assert [item["PartNumber"] for item in attributes["ObjectParts"]["Parts"]] == [1, 2, 3]
+                        assert all(item["Size"] == len(chunk) for item in attributes["ObjectParts"]["Parts"])
                         downloaded = hashlib.sha256()
                         with client.get_object(**parameters)["Body"] as body:
                             while block := body.read(65536):
@@ -287,6 +353,9 @@ def main():
                     except subprocess.TimeoutExpired:
                         server.kill()
                         server.wait()
+            result = subprocess.run([sys.executable, "scripts/admin.py", "check", "--root", directory],
+                                    cwd=PROJECT, capture_output=True, text=True, timeout=60)
+            assert result.returncode == 0, result.stdout + result.stderr
 
 
 if __name__ == "__main__":

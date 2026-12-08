@@ -385,6 +385,7 @@ async fn put_object(
         tags=request_tags(request).unwrap(),
         acl~,
         http_metadata~,
+        parts=[],
       ),
     )
   } catch {

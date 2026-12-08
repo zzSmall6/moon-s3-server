@@ -129,6 +129,16 @@ def main():
                 result = request("GET", target + "?versionId=" + marker)
                 error(result, 405, "MethodNotAllowed")
                 assert result[1]["x-amz-delete-marker"] == "true" and "last-modified" in result[1]
+                attribute_headers = {"x-amz-object-attributes": "ETag"}
+                result = request("GET", target + "?attributes&versionId=" + marker, headers=attribute_headers)
+                error(result, 405, "MethodNotAllowed")
+                assert result[1]["x-amz-delete-marker"] == "true"
+                assert result[1]["x-amz-version-id"] == marker
+                assert "last-modified" in result[1]
+                result = request("GET", target + "?attributes", headers=attribute_headers)
+                error(result, 404, "NoSuchKey")
+                assert result[1]["x-amz-delete-marker"] == "true"
+                assert result[1]["x-amz-version-id"] == marker
                 assert request("HEAD", target + "?versionId=" + marker)[0] == 405
                 error(request("PUT", bucket + "/marker-copy", headers={"x-amz-copy-source": target + "?versionId=" + marker}), 400, "InvalidRequest")
                 ordinary = ET.fromstring(request("GET", bucket + "?list-type=2")[2])
@@ -213,6 +223,7 @@ def main():
 
                 if arguments.sdk:
                     import botocore.config
+                    import botocore.exceptions
                     import botocore.session
                     client = botocore.session.get_session().create_client(
                         "s3", endpoint_url=f"http://127.0.0.1:{port}", region_name="us-east-1",
@@ -236,6 +247,17 @@ def main():
                         assert request("GET", parsed.path + "?" + parsed.query, authenticated=False)[2] == b"sdk old"
                         marker = client.delete_object(**parameters)
                         assert marker["DeleteMarker"]
+                        try:
+                            client.get_object_attributes(
+                                **parameters, VersionId=marker["VersionId"], ObjectAttributes=["ETag"])
+                        except botocore.exceptions.ClientError as error:
+                            assert error.response["Error"]["Code"] == "MethodNotAllowed"
+                            headers = error.response["ResponseMetadata"]["HTTPHeaders"]
+                            assert headers["x-amz-delete-marker"] == "true"
+                            assert headers["x-amz-version-id"] == marker["VersionId"]
+                            assert "last-modified" in headers
+                        else:
+                            raise AssertionError("GetObjectAttributes must reject a delete marker version")
                         listing_sdk = client.list_object_versions(Bucket="version-bucket", Prefix="sdk")
                         assert len(listing_sdk["Versions"]) == 2 and len(listing_sdk["DeleteMarkers"]) == 1
                         client.delete_object(**parameters, VersionId=marker["VersionId"])
