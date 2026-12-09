@@ -35,3 +35,24 @@ test "CRC32 uses the S3 big endian Base64 representation" {
     "y/Q5Jg==",
   )
 }
+
+///|
+test "aws-chunked sizes are bounded hexadecimal frame lengths" {
+  assert_eq(parse_aws_chunk_size("0"), Some(0L))
+  assert_eq(parse_aws_chunk_size("1a"), Some(26L))
+  assert_eq(parse_aws_chunk_size("1A"), Some(26L))
+  assert_eq(parse_aws_chunk_size("7fffffff"), Some(2147483647L))
+  for value in ["", "-1", "0x10", "g", "10000000000000000"] {
+    assert_eq(parse_aws_chunk_size(value), None)
+  }
+}
+
+///|
+test "aws-chunked encoding is removed from stored metadata" {
+  assert_eq(content_encoding_without_aws_chunked("gzip"), "gzip")
+  assert_eq(content_encoding_without_aws_chunked("aws-chunked"), "")
+  assert_eq(content_encoding_without_aws_chunked("aws-chunked,gzip"), "gzip")
+  assert_eq(content_encoding_without_aws_chunked("gzip, aws-chunked"), "gzip")
+  assert_true(content_encoding_has_aws_chunked("gzip, AWS-CHUNKED"))
+  assert_false(content_encoding_has_aws_chunked("gzip"))
+}

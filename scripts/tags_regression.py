@@ -133,8 +133,7 @@ def main():
                 import boto3
                 from botocore.config import Config
                 sdk = boto3.client("s3", endpoint_url=endpoint, aws_access_key_id=ACCESS_KEY, aws_secret_access_key=SECRET_KEY,
-                                   region_name="us-east-1", config=Config(signature_version="s3v4", s3={"addressing_style": "path"},
-                                   request_checksum_calculation="when_required", response_checksum_validation="when_required"))
+                                   region_name="us-east-1", config=Config(signature_version="s3v4", s3={"addressing_style": "path"}))
                 sdk.put_object_tagging(Bucket="tags-bucket", Key="key", Tagging={"TagSet": [{"Key": "sdk", "Value": "works"}]})
                 assert sdk.get_object_tagging(Bucket="tags-bucket", Key="key")["TagSet"] == [{"Key": "sdk", "Value": "works"}]
                 assert sdk.get_object_tagging(Bucket="tags-bucket", Key="key", VersionId="null")["TagSet"] == [{"Key": "history", "Value": "changed"}]

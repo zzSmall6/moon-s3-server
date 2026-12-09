@@ -238,7 +238,7 @@ def build_parser():
     links = commands.add_parser("presign", help="generate a temporary object URL")
     links.add_argument("bucket")
     links.add_argument("key")
-    links.add_argument("--method", choices=["GET", "HEAD", "PUT"], default="GET")
+    links.add_argument("--method", choices=["GET", "HEAD", "PUT", "DELETE"], default="GET")
     links.add_argument("--expires", type=int, default=900)
     check = commands.add_parser("check", help="offline storage integrity check; stop server first")
     check.add_argument("--root", required=True)

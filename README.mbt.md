@@ -9,9 +9,9 @@ path-style URLs.
 ## Features
 
 - Bucket/object CRUD, batch delete, indexed ListObjects V1/V2, Range and conditional requests.
-- SigV4, presigned URLs, multiple access keys and per-key bucket permissions.
+- SigV4, presigned GET/HEAD/PUT/DELETE URLs, multiple access keys and per-key bucket permissions.
 - Resumable multipart uploads with CRC32/SHA256 part checksums, UploadPartCopy, versioning, server-side copy, metadata, [tags](docs/tagging.md), ACLs, object attributes and standard HTTP metadata.
-- Bucket tags, policy-status reporting, response header overrides and SHA-256 checksum request/response support.
+- Bucket tags, policy-status reporting, response header overrides and CRC32/SHA-256 request checksum headers or trailers.
 - Bucket payload quotas, bounded disk staging and a configurable free-space reserve.
 - Bucket CORS, restricted public-read policies and durable event webhooks.
 - Transaction recovery, SHA-256 integrity patrol, offline backup/restore, CLI and Web console.
@@ -52,8 +52,9 @@ See [configuration and deployment](docs/deployment.md).
 ## Compatibility and limits
 
 Tested with boto3/botocore `1.44.0`, AWS CLI `2.22.35`, TLS MinIO `mc`
-and selected Ceph cases. Use SigV4, path-style addressing and optional
-checksums set to `when_required`; see the [exact API boundary](docs/compatibility.md).
+and selected Ceph cases. Use SigV4 and path-style addressing; SDK default
+`when_supported` checksum behavior is accepted. See the
+[exact API boundary](docs/compatibility.md).
 
 - One process per data directory; no distributed storage or online backup.
 - No general IAM, encryption, STS or AWS streaming signatures. ACLs cover the owner, `AllUsers` and `AuthenticatedUsers` with the standard five permissions.

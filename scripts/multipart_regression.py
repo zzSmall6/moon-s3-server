@@ -401,8 +401,7 @@ def main():
                     client = botocore.session.get_session().create_client(
                         "s3", endpoint_url="http://" + host, region_name="us-east-1",
                         aws_access_key_id=ACCESS_KEY, aws_secret_access_key=SECRET_KEY,
-                        config=botocore.config.Config(signature_version="s3v4", s3={"addressing_style": "path"}, proxies={},
-                                                       request_checksum_calculation="when_required", response_checksum_validation="when_required"),
+                        config=botocore.config.Config(signature_version="s3v4", s3={"addressing_style": "path"}, proxies={}),
                     )
                     try:
                         sdk_key = "sdk/100MiB.bin"

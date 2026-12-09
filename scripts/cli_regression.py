@@ -168,6 +168,17 @@ def main():
                     assert response.status == 200
                     response.read()
                     connection.close()
+                delete_key = "presigned-delete.txt"
+                assert raw("PUT", object_path("cli-bucket", delete_key), b"delete me")[0] == 200
+                url = cli("presign", "cli-bucket", delete_key, "--method", "DELETE", "--expires", "60")["url"]
+                address = urllib.parse.urlsplit(url)
+                connection = http.client.HTTPConnection(address.hostname, address.port, timeout=10)
+                connection.request("DELETE", address.path + "?" + address.query)
+                response = connection.getresponse()
+                assert response.status == 204
+                response.read()
+                connection.close()
+                assert raw("GET", object_path("cli-bucket", delete_key))[0] == 404
 
                 large = base / "large.bin"
                 payload = bytes(range(256)) * 45056

@@ -367,7 +367,11 @@ pub fn verify_sigv4(
         let mut present = false
         for (header_name, value) in signed_header_pairs {
           if header_name[:] == name &&
-            (!value.trim().is_empty() || name.has_prefix("x-amz-meta-")) {
+            (
+              !value.trim().is_empty() ||
+              name.has_prefix("x-amz-meta-") ||
+              name.has_prefix("x-amz-checksum-")
+            ) {
             present = true
           }
         }

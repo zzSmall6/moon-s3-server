@@ -147,12 +147,13 @@ Content-MD5 is validated: malformed digests receive InvalidDigest and mismatches
 receive BadDigest. Object keys and query strings require valid percent encoding
 and UTF-8.
 Request CRC32 uses the Base64 big-endian digest and is verified when present,
-including SDK-generated required checksums on CORS and policy requests. A CRC32
-or SHA-256 algorithm declaration requires its matching digest.
-`x-amz-checksum-sha256` is verified against the request body. Checksum trailers
-remain unsupported.
+including SDK-generated checksums on CORS and policy requests. For body-bearing
+requests, a CRC32 or SHA-256 algorithm declaration requires its matching digest.
+CRC32 and SHA-256 trailers are accepted for unsigned `aws-chunked` uploads;
+signed chunks and signed trailers remain unsupported.
 Read requests may ask for `ChecksumMode=ENABLED`; the stored full-object
-SHA-256 is returned as `x-amz-checksum-sha256` when available.
+SHA-256 is returned as `x-amz-checksum-sha256` on full GET/HEAD responses
+when available and omitted from partial responses.
 
 Object PUT, CopyObject, DELETE and multipart completion support If-Match and
 If-None-Match under the mutation lock. If-Match accepts strong ETags or `*`;

@@ -131,8 +131,7 @@ def main():
                 from botocore.config import Config
                 sdk = boto3.client("s3", endpoint_url=f"http://127.0.0.1:{port}", region_name="us-east-1",
                                    aws_access_key_id=ACCESS_KEY, aws_secret_access_key=SECRET_KEY,
-                                   config=Config(signature_version="s3v4", s3={"addressing_style": "path"},
-                                                 request_checksum_calculation="when_required", response_checksum_validation="when_required"))
+                                   config=Config(signature_version="s3v4", s3={"addressing_style": "path"}))
                 upload = sdk.create_multipart_upload(Bucket="dest-bucket", Key="sdk")["UploadId"]
                 copied = sdk.upload_part_copy(Bucket="dest-bucket", Key="sdk", UploadId=upload, PartNumber=1,
                                              CopySource={"Bucket": "source-bucket", "Key": "large"}, CopySourceRange="bytes=0-1")

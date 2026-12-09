@@ -126,6 +126,52 @@ fn header(
 }
 
 ///|
+fn parsed_trailer_names(request : @http.Request) -> Array[String]? {
+  let value = header(request.headers, "x-amz-trailer")
+  if value.is_empty() {
+    if request.headers.contains(@http.CaseInsensitiveString("x-amz-trailer")) {
+      return None
+    }
+    return Some([])
+  }
+  let names : Array[String] = []
+  for item in value.split(",") {
+    let name = item.trim().to_lower().to_owned()
+    if name.is_empty() || names.contains(name) {
+      return None
+    }
+    names.push(name)
+  }
+  Some(names)
+}
+
+///|
+fn declared_trailer_names(request : @http.Request) -> Array[String] {
+  match parsed_trailer_names(request) {
+    Some(names) => names
+    None => []
+  }
+}
+
+///|
+fn request_checksum_algorithm(request : @http.Request) -> String {
+  let trailers = declared_trailer_names(request)
+  if request.headers.contains(
+      @http.CaseInsensitiveString("x-amz-checksum-crc32"),
+    ) ||
+    trailers.contains("x-amz-checksum-crc32") {
+    "CRC32"
+  } else if request.headers.contains(
+      @http.CaseInsensitiveString("x-amz-checksum-sha256"),
+    ) ||
+    trailers.contains("x-amz-checksum-sha256") {
+    "SHA256"
+  } else {
+    ""
+  }
+}
+
+///|
 fn method_name(verb : @http.RequestMethod) -> String {
   match verb {
     Get => "GET"
@@ -137,6 +183,19 @@ fn method_name(verb : @http.RequestMethod) -> String {
     Patch => "PATCH"
     _ => "OTHER"
   }
+}
+
+///|
+fn expects_continue(request : @http.Request) -> Bool {
+  header(request.headers, "expect")
+  .split(",")
+  .any(item => item.trim().to_lower() == "100-continue")
+}
+
+///|
+fn request_has_body(request : @http.Request) -> Bool {
+  !header(request.headers, "transfer-encoding").is_empty() ||
+  range_number(header(request.headers, "content-length")).unwrap_or(0L) > 0L
 }
 
 ///|
@@ -241,7 +300,13 @@ fn authorize(
         "" => actual_hash
         value => value
       }
-      if payload_hash != "UNSIGNED-PAYLOAD" && payload_hash != actual_hash {
+      if payload_hash == "STREAMING-UNSIGNED-PAYLOAD-TRAILER" &&
+        !aws_chunked_headers_present(request) {
+        return false
+      }
+      if payload_hash != "UNSIGNED-PAYLOAD" &&
+        payload_hash != "STREAMING-UNSIGNED-PAYLOAD-TRAILER" &&
+        payload_hash != actual_hash {
         return false
       }
       @core.verify_sigv4(
@@ -394,10 +459,37 @@ async fn put_object(
       return
     }
   }
-  conn.send_response(200, "OK", extra_headers={
+  let headers : Map[@http.CaseInsensitiveString, String] = {
     "ETag": "\"" + etag + "\"",
     "Access-Control-Allow-Origin": config.cors_origin,
-  })
+  }
+  match request_checksum_algorithm(request) {
+    "CRC32" =>
+      match staged {
+        Some(staged) =>
+          if !staged.crc32.is_empty() {
+            headers[@http.CaseInsensitiveString("x-amz-checksum-crc32")] = staged.crc32
+            headers[@http.CaseInsensitiveString("Access-Control-Expose-Headers")] = "ETag, x-amz-checksum-crc32"
+          }
+        None => ()
+      }
+    "SHA256" =>
+      match staged {
+        Some(staged) =>
+          match sha256_base64(staged.sha256) {
+            Some(checksum) => {
+              headers[@http.CaseInsensitiveString("x-amz-checksum-sha256")] = checksum
+              headers[@http.CaseInsensitiveString(
+                "Access-Control-Expose-Headers",
+              )] = "ETag, x-amz-checksum-sha256"
+            }
+            None => ()
+          }
+        None => ()
+      }
+    _ => ()
+  }
+  conn.send_response(200, "OK", extra_headers=headers)
   conn.end_response()
 }
 
@@ -501,16 +593,6 @@ async fn get_object(
   }
   apply_object_http_metadata_headers(conn, snapshot.http_metadata)
   apply_object_http_metadata_headers(conn, response_metadata)
-  if header(request.headers, "x-amz-checksum-mode") == "ENABLED" &&
-    !snapshot.sha256.is_empty() {
-    match sha256_base64(snapshot.sha256) {
-      Some(checksum) =>
-        conn.operation_headers[@http.CaseInsensitiveString(
-          "x-amz-checksum-sha256",
-        )] = checksum
-      None => ()
-    }
-  }
   let size = file.size()
   let if_range = header(request.headers, "if-range")
   let selected_range = if request.meth is Get &&
@@ -558,6 +640,16 @@ async fn get_object(
       }
       conn.end_response()
       return
+    }
+  }
+  if header(request.headers, "x-amz-checksum-mode") == "ENABLED" &&
+    !snapshot.sha256.is_empty() {
+    match sha256_base64(snapshot.sha256) {
+      Some(checksum) =>
+        conn.operation_headers[@http.CaseInsensitiveString(
+          "x-amz-checksum-sha256",
+        )] = checksum
+      None => ()
     }
   }
   conn.send_response(200, "OK", extra_headers={
@@ -1116,8 +1208,7 @@ async fn handle_request(
     }
     return
   }
-  if range_number(header(request.headers, "content-length")) is Some(size) &&
-    size > config.max_request_bytes.to_int64() {
+  if request_body_length(request) > config.max_request_bytes.to_int64() {
     trace.close_after = true
     send_error(
       conn,
@@ -1127,6 +1218,10 @@ async fn handle_request(
       config.cors_origin,
     )
     return
+  }
+  if expects_continue(request) && request_has_body(request) {
+    conn.raw.send_response(100, "Continue")
+    conn.raw.end_response()
   }
   let payload = RequestBody::new(config, request, params, trace.id)
   defer {
@@ -1333,34 +1428,137 @@ async fn handle_request(
       return
     }
   }
-  if request.headers.contains(
-      @http.CaseInsensitiveString("x-amz-checksum-crc32"),
-    ) ||
-    header(request.headers, "x-amz-sdk-checksum-algorithm") == "CRC32" {
-    if header(request.headers, "x-amz-checksum-crc32") != payload.crc32 {
+  let trailers : Map[@http.CaseInsensitiveString, String] = Map([])
+  for name, value in conn.raw.trailer() {
+    trailers[name] = value
+  }
+  for name, value in payload.trailers {
+    trailers[name] = value
+  }
+  let declared_trailers = match parsed_trailer_names(request) {
+    Some(names) => names
+    None => {
       send_error(
         conn,
         400,
-        "BadDigest",
-        "CRC32 does not match the request body.",
+        "InvalidRequest",
+        "x-amz-trailer must be a comma-separated list of unique checksum names.",
         config.cors_origin,
       )
       return
     }
   }
-  let request_checksum = header(request.headers, "x-amz-checksum-sha256")
-  if !request_checksum.is_empty() ||
-    header(request.headers, "x-amz-sdk-checksum-algorithm") == "SHA256" {
-    if sha256_base64(payload.sha256) != Some(request_checksum) {
+  for name in declared_trailers {
+    if trailers.get(@http.CaseInsensitiveString(name)) is None {
       send_error(
         conn,
         400,
-        "BadDigest",
-        "SHA-256 checksum does not match the request body.",
+        "InvalidRequest",
+        "A declared checksum trailer is missing.",
         config.cors_origin,
       )
       return
     }
+  }
+  for name, _ in trailers {
+    let name = name.to_string().to_lower()
+    if name.has_prefix("x-amz-checksum-") && !declared_trailers.contains(name) {
+      send_error(
+        conn,
+        400,
+        "InvalidRequest",
+        "An undeclared checksum trailer was received.",
+        config.cors_origin,
+      )
+      return
+    }
+  }
+  let crc32_header_present = request.headers.contains(
+    @http.CaseInsensitiveString("x-amz-checksum-crc32"),
+  )
+  let crc32_header = header(request.headers, "x-amz-checksum-crc32")
+  let crc32_trailer = trailers.get(
+    @http.CaseInsensitiveString("x-amz-checksum-crc32"),
+  )
+  let sdk_algorithm = header(request.headers, "x-amz-sdk-checksum-algorithm")
+  if crc32_header_present && crc32_header != payload.crc32 {
+    send_error(
+      conn,
+      400,
+      "BadDigest",
+      "CRC32 does not match the request body.",
+      config.cors_origin,
+    )
+    return
+  }
+  match crc32_trailer {
+    Some(value) =>
+      if value != payload.crc32 {
+        send_error(
+          conn,
+          400,
+          "BadDigest",
+          "CRC32 trailer does not match the request body.",
+          config.cors_origin,
+        )
+        return
+      }
+    None => ()
+  }
+  if sdk_algorithm == "CRC32" && !crc32_header_present && crc32_trailer is None {
+    send_error(
+      conn,
+      400,
+      "BadDigest",
+      "CRC32 does not match the request body.",
+      config.cors_origin,
+    )
+    return
+  }
+  let sha256_header_present = request.headers.contains(
+    @http.CaseInsensitiveString("x-amz-checksum-sha256"),
+  )
+  let sha256_header = header(request.headers, "x-amz-checksum-sha256")
+  let sha256_trailer = trailers.get(
+    @http.CaseInsensitiveString("x-amz-checksum-sha256"),
+  )
+  let expected_sha256 = sha256_base64(payload.sha256).unwrap_or("")
+  if expected_sha256.is_empty() ||
+    (sha256_header_present && sha256_header != expected_sha256) {
+    send_error(
+      conn,
+      400,
+      "BadDigest",
+      "SHA-256 checksum does not match the request body.",
+      config.cors_origin,
+    )
+    return
+  }
+  match sha256_trailer {
+    Some(value) =>
+      if value != expected_sha256 {
+        send_error(
+          conn,
+          400,
+          "BadDigest",
+          "SHA-256 trailer does not match the request body.",
+          config.cors_origin,
+        )
+        return
+      }
+    None => ()
+  }
+  if sdk_algorithm == "SHA256" &&
+    !sha256_header_present &&
+    sha256_trailer is None {
+    send_error(
+      conn,
+      400,
+      "BadDigest",
+      "SHA-256 checksum does not match the request body.",
+      config.cors_origin,
+    )
+    return
   }
   if raw_path == "/metrics" {
     if !(request.meth is Get || request.meth is Head) || !params.is_empty() {

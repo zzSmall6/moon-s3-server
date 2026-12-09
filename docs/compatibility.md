@@ -10,7 +10,7 @@ New client versions need a new acceptance run.
 
 | Tool | Version / identity | Accepted workflow |
 | --- | --- | --- |
-| Python SDK | botocore 1.44.0, boto3 1.44.0 | Nine SDK suites; 100 MiB multipart SHA-256 round trip |
+| Python SDK | botocore 1.44.0, boto3 1.44.0 | Ten SDK suites; 100 MiB multipart SHA-256 round trip |
 | AWS CLI | 2.22.35, official Linux x86-64 archive | Bucket CRUD, file upload/download, ListObjectsV2, copy, presign, multipart completion, object attributes, batch delete |
 | MinIO `mc` | RELEASE.2025-04-16T18-13-26Z, commit `b00526b153a31b36767991a4f5ce2cced435ee8e` | TLS: `mb`, `cp --disable-multipart`, `cat`, `stat`, recursive `ls`, server-side copy, individual `rm`, `rb` |
 | Ceph `s3-tests` | commit `5b3987116eca0b4b8fa57d6b10f3db57bab196b6` | 50 original selected cases in `s3tests/functional/test_s3.py` |
@@ -63,14 +63,14 @@ This configuration provides no evidence of IAM compatibility.
 
 | Area | Supported subset | Boundary |
 | --- | --- | --- |
-| Authentication | SigV4 header and presigned GET/HEAD/PUT | Path-style; no SigV2, STS, AWS chunk signatures or signed trailers |
+| Authentication | SigV4 header and presigned GET/HEAD/PUT/DELETE | Path-style; no SigV2, STS, signed AWS chunks or signed request trailers |
 | Buckets | Create, list, head, delete; `GET ?location` | One local region: location is empty (`us-east-1`); no region provisioning or redirects |
 | Listing | ListObjects V1/V2, prefix, delimiter, pagination, URL encoding; V1 marker and V2 cursor/start-after | XML character references preserve carriage returns in keys and markers; use `encoding-type=url` for characters XML 1.0 cannot represent. V1 includes owner; V2 `fetch-owner=true` returns the service owner `moonbit`; tokens do not provide a snapshot |
 | Objects | PUT/GET/HEAD/DELETE, ETag, Content-Type, custom metadata, standard HTTP metadata, object tags, object attributes, object ACLs, one Range, read/write conditions, response header overrides | Custom metadata limited to 2 KiB ASCII; tags limited to ten pairs with the [documented profile](tagging.md); HTTP metadata limited to 8 KiB total and control-character-free; ACLs limited to owner/`AllUsers`/`AuthenticatedUsers`; only `STANDARD` storage class; no encryption |
 | Copy | CopyObject and UploadPartCopy, source conditions/version selection; CopyObject COPY/REPLACE metadata and tags independently | CopyObject and copied part limit 5 GiB; part range must be explicit `bytes=first-last` or omitted; UploadPartCopy does not alter destination tags |
 | Multipart | Initiate, upload/list parts, list uploads, complete, abort, startup recovery, expiration; CRC32/SHA256 part checksums | 1–10000 parts; 5 MiB minimum except last; parts must fit request and shared staging limits; no composite multipart object checksum |
 | Batch delete | `POST /bucket?delete`, 1–1000 keys, optional VersionId, Quiet, per-key errors | At most 1 MiB XML; no conditional object fields, MFA, object-lock retention or batch-wide conditions |
-| Integrity | Content-MD5 plus CRC32 and SHA-256 request checksum verification; multipart part checksums; stored full-object SHA-256 response checksum | Other checksum algorithms and checksum trailers rejected; multipart completion does not emit a composite checksum |
+| Integrity | Content-MD5; CRC32/SHA-256 headers or unsigned trailers; unsigned `aws-chunked`; multipart part checksums; stored full-object SHA-256 response checksum | Other checksum algorithms and signed chunks/trailers rejected; multipart completion does not emit a composite checksum |
 | Settings | Bucket CORS, enable/suspend versioning, bucket tags, restricted public-read policies, policy status, restricted bucket ACLs | General IAM, lifecycle, replication and encryption configuration outside the contract |
 
 `GetObjectAttributes` supports ETag, checksum, storage class, object size and
@@ -95,15 +95,16 @@ XML support accepts the documented SDK structure, default S3 namespace,
 optional declaration and XML text entities. DTDs, prefixed namespaces,
 extensions and unknown elements are rejected.
 
-For SDKs set `signature_version="s3v4"`,
-`s3={"addressing_style": "path"}`,
-`request_checksum_calculation="when_required"` and
-`response_checksum_validation="when_required"`. AWS CLI acceptance uses the
-equivalent checksum environment variables and a private path-style config.
-Do not supply encryption flags. `x-amz-storage-class: STANDARD` is accepted;
-other storage classes return 501. Custom and HTTP metadata follow the
-[documented limits](metadata.md). CRC32 and SHA-256 request checksums are
-verified, and `x-amz-checksum-mode: ENABLED` returns the stored SHA-256.
+For SDKs set `signature_version="s3v4"` and
+`s3={"addressing_style": "path"}`. Default `when_supported` request/response
+checksum behavior is accepted by boto3/botocore and AWS CLI; the CLI uses a
+private path-style config. Do not supply encryption flags.
+`x-amz-storage-class: STANDARD` is accepted; other storage classes return 501.
+Custom and HTTP metadata follow the [documented limits](metadata.md). CRC32 and
+SHA-256 request checksums in headers or unsigned trailers are verified.
+`x-amz-checksum-mode: ENABLED` returns the stored SHA-256 on full GET/HEAD
+responses and omits it for partial content. CopyObject accepts a CRC32 or
+SHA256 algorithm and returns the matching checksum.
 
 ACLs are a restricted compatibility subset rather than general AWS IAM:
 only the canonical owner, `AllUsers` and `AuthenticatedUsers` grantees and the

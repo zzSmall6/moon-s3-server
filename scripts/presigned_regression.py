@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 import argparse
+import base64
 import datetime
 import hashlib
 import hmac
@@ -12,6 +13,7 @@ import tempfile
 import time
 import urllib.parse
 import xml.etree.ElementTree as ET
+import zlib
 
 from auth_regression import ACCESS_KEY, SECRET_KEY, sign
 from presign import presign
@@ -146,6 +148,12 @@ def main():
                 assert request("GET", download_url)[2] == payload
                 assert request("PUT", signed_content_type, b"new contents", {"Content-Type": "text/plain"})[0] == 200
                 assert request("GET", download_url)[2] == b"new contents"
+                delete_path = "/presign-bucket/presigned-delete"
+                assert request("PUT", delete_path, b"delete me",
+                               headers=sign("PUT", delete_path, host, b"delete me"))[0] == 200
+                delete_url = url("DELETE", key="presigned-delete")
+                assert request("DELETE", delete_url)[0] == 204
+                assert request("GET", url(key="presigned-delete"))[0] == 404
                 assert request("PUT", url("PUT", key="empty"), b"")[0] == 200
                 assert request("GET", url(key="empty"))[2] == b""
                 assert request("GET", url(key="missing"))[0] == 404
@@ -185,10 +193,28 @@ def main():
                         assert client.head_object(**parameters, IfUnmodifiedSince=modified)["ResponseMetadata"]["HTTPStatusCode"] == 200
                         assert request("PUT", sdk_upload, b"bad contents", {"Content-Type": "application/json"})[0] == 403
                         assert request("GET", sdk_download)[2] == b"sdk contents"
-                        print("Botocore interoperability passed: presigned GET, HEAD and signed Content-Type PUT.")
+                        source_key = "sdk/presigned-copy-source.txt"
+                        target_key = "sdk/presigned-copy-target.txt"
+                        uploaded = client.put_object(Bucket="presign-bucket", Key=source_key, Body=b"copy source")
+                        assert uploaded["ChecksumCRC32"] == base64.b64encode(zlib.crc32(b"copy source").to_bytes(4, "big")).decode()
+                        copy_url = client.generate_presigned_url(
+                            "copy_object",
+                            Params={"Bucket": "presign-bucket", "Key": target_key,
+                                    "CopySource": {"Bucket": "presign-bucket", "Key": source_key}},
+                            ExpiresIn=600)
+                        assert request("PUT", copy_url, headers={
+                            "x-amz-copy-source": "presign-bucket/" + urllib.parse.quote(source_key, safe="/")})[0] == 200
+                        assert client.get_object(Bucket="presign-bucket", Key=target_key)["Body"].read() == b"copy source"
+                        sdk_delete = client.generate_presigned_url(
+                            "delete_object",
+                            Params={"Bucket": "presign-bucket", "Key": target_key}, ExpiresIn=600)
+                        assert request("DELETE", sdk_delete)[0] == 204
+                        assert client.get_object(Bucket="presign-bucket", Key=source_key)["Body"].read() == b"copy source"
+                        client.delete_object(Bucket="presign-bucket", Key=source_key)
+                        print("Botocore interoperability passed: presigned GET/HEAD/PUT/DELETE/COPY.")
                     finally:
                         client.close()
-                print("Presigned regression passed: GET/HEAD/PUT, expiry, tampering, CORS, signed headers and CLI.")
+                print("Presigned regression passed: GET/HEAD/PUT/DELETE, expiry, tampering, CORS, signed headers and CLI.")
             except BaseException:
                 server_log.seek(0)
                 print(server_log.read().decode(errors="replace"))

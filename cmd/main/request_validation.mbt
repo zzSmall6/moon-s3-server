@@ -82,6 +82,62 @@ fn unsupported_query(params : Array[@core.QueryParam]) -> Bool {
 }
 
 ///|
+fn content_encoding_has_aws_chunked(value : String) -> Bool {
+  value.split(",").any(item => item.trim().to_lower() == "aws-chunked")
+}
+
+///|
+fn content_encoding_without_aws_chunked(value : String) -> String {
+  if !content_encoding_has_aws_chunked(value) {
+    return value
+  }
+  let encodings : Array[String] = []
+  for item in value.split(",") {
+    let encoding = item.trim().to_owned()
+    if !encoding.is_empty() && encoding.to_lower() != "aws-chunked" {
+      encodings.push(encoding)
+    }
+  }
+  encodings.join(", ")
+}
+
+///|
+fn aws_chunked_headers_present(request : @http.Request) -> Bool {
+  if !content_encoding_has_aws_chunked(
+      header(request.headers, "content-encoding"),
+    ) ||
+    header(request.headers, "x-amz-content-sha256") !=
+    "STREAMING-UNSIGNED-PAYLOAD-TRAILER" ||
+    range_number(header(request.headers, "x-amz-decoded-content-length"))
+    is None {
+    return false
+  }
+  true
+}
+
+///|
+fn valid_aws_chunked_upload(request : @http.Request) -> Bool {
+  if !aws_chunked_headers_present(request) {
+    return false
+  }
+  match parsed_trailer_names(request) {
+    Some(names) => !names.is_empty()
+    None => false
+  }
+}
+
+///|
+fn request_body_length(request : @http.Request) -> Int64 {
+  if valid_aws_chunked_upload(request) {
+    range_number(header(request.headers, "x-amz-decoded-content-length")).unwrap_or(
+      0L,
+    )
+  } else {
+    range_number(header(request.headers, "content-length")).unwrap_or(0L)
+  }
+}
+
+///|
 fn unsupported_headers(request : @http.Request) -> Bool {
   request.headers
   .keys()
@@ -113,8 +169,25 @@ fn unsupported_headers(request : @http.Request) -> Bool {
       name == "x-amz-storage-class" &&
       header(request.headers, name) != "STANDARD"
     ) ||
-    name == "x-amz-trailer" ||
-    name == "x-amz-decoded-content-length" ||
+    (
+      name == "x-amz-trailer" &&
+      (match parsed_trailer_names(request) {
+        Some(names) =>
+          names.any(name => {
+            name != "x-amz-checksum-crc32" && name != "x-amz-checksum-sha256"
+          })
+        None => false
+      })
+    ) ||
+    (
+      name == "content-encoding" &&
+      content_encoding_has_aws_chunked(header(request.headers, name)) &&
+      !valid_aws_chunked_upload(request)
+    ) ||
+    (
+      name == "x-amz-decoded-content-length" &&
+      !valid_aws_chunked_upload(request)
+    ) ||
     name == "x-amz-website-redirect-location" ||
     name == "x-amz-security-token"
   })

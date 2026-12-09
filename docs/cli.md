@@ -127,11 +127,12 @@ CORS PUT reads an XML file up to 64 KiB, and GET returns XML in a JSON field.
 ```bash
 python3 scripts/moon_s3.py presign demo document.txt --expires 900
 python3 scripts/moon_s3.py presign demo upload.txt --method PUT --expires 300
+python3 scripts/moon_s3.py presign demo obsolete.txt --method DELETE --expires 300
 python3 scripts/moon_s3.py multipart list demo --prefix unfinished/ --page-size 100
 python3 scripts/moon_s3.py multipart abort demo unfinished/file.bin UPLOAD_ID
 ```
 
-Presign supports GET, HEAD, and PUT for 1–604800 seconds and requires credentials.
+Presign supports GET, HEAD, PUT, and DELETE for 1–604800 seconds and requires credentials.
 The JSON response contains a URL; treat it as a temporary credential. This
 command uses the existing [presign utility](../scripts/presign.py), which remains
 available for scripts that expect a plain URL. Version-specific presigning is

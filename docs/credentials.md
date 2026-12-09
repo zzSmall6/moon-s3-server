@@ -123,8 +123,8 @@ normal validation errors after permission checks.
 
 CopyObject checks both the destination write grant and the source read grant,
 including a versioned source. Public source objects do not waive that grant
-for a restricted signed copy. Presigned GET/HEAD/PUT requests enforce the same
-current credential grants. After changing a key's grants and restarting, old
+for a restricted signed copy. Presigned GET/HEAD/PUT/DELETE requests enforce the
+same current credential grants. After changing a key's grants and restarting, old
 URLs for revoked buckets fail with 403. A signed request denied by its grants
 does not fall back to a public bucket policy. An unsigned public read still
 uses the bucket's existing public-read policy; removing a key grant does not

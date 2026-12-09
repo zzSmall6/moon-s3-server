@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 import argparse
+import base64
 import concurrent.futures
 import datetime
 import email.utils
@@ -13,6 +14,7 @@ import tempfile
 import time
 import urllib.parse
 import xml.etree.ElementTree as ET
+import zlib
 
 from auth_regression import ACCESS_KEY, SECRET_KEY, sign
 from presign import presign
@@ -187,8 +189,7 @@ def main():
                     client = botocore.session.get_session().create_client(
                         "s3", endpoint_url=endpoint, region_name="us-east-1",
                         aws_access_key_id=ACCESS_KEY, aws_secret_access_key=SECRET_KEY,
-                        config=botocore.config.Config(signature_version="s3v4", s3={"addressing_style": "path"}, proxies={},
-                                                       request_checksum_calculation="when_required", response_checksum_validation="when_required"),
+                        config=botocore.config.Config(signature_version="s3v4", s3={"addressing_style": "path"}, proxies={}),
                     )
                     try:
                         source = {"Bucket": "source-bucket", "Key": source_key}
@@ -198,6 +199,12 @@ def main():
                         assert client.head_object(**destination)["ContentType"] == "application/updated"
                         result = client.copy_object(**destination, CopySource=source, MetadataDirective="REPLACE", ContentType="application/sdk")
                         assert client.head_object(**destination)["ContentType"] == "application/sdk"
+                        result = client.copy_object(**destination, CopySource=source, ChecksumAlgorithm="SHA256")
+                        assert result["CopyObjectResult"]["ChecksumSHA256"] == base64.b64encode(hashlib.sha256(payload).digest()).decode()
+                        result = client.copy_object(**destination, CopySource=source, ChecksumAlgorithm="CRC32")
+                        assert result["CopyObjectResult"]["ChecksumCRC32"] == base64.b64encode(zlib.crc32(payload).to_bytes(4, "big")).decode()
+                        with client.get_object(**destination, Range="bytes=0-3", ChecksumMode="ENABLED")["Body"] as body:
+                            assert body.read() == payload[:4]
                         link = urllib.parse.urlsplit(client.generate_presigned_url("copy_object", Params={**destination, "CopySource": source}))
                         check_copy(request("PUT", link.path + "?" + link.query, headers={"x-amz-copy-source": source_path.lstrip("/")}, authenticated=False), payload)
                         multipart = {"Bucket": "source-bucket", "Key": "multipart"}

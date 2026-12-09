@@ -106,7 +106,7 @@ def main():
                 import botocore.session
                 from botocore.config import Config
                 sdk = botocore.session.get_session().create_client("s3", endpoint_url=endpoint, region_name="us-east-1", aws_access_key_id=ACCESS_KEY, aws_secret_access_key=SECRET_KEY,
-                    config=Config(signature_version="s3v4", s3={"addressing_style": "path"}, proxies={}, request_checksum_calculation="when_required", response_checksum_validation="when_required"))
+                    config=Config(signature_version="s3v4", s3={"addressing_style": "path"}, proxies={}))
                 sdk.put_object(Bucket="meta-bucket", Key="sdk", Body=b"sdk", Metadata=expected)
                 assert sdk.head_object(Bucket="meta-bucket", Key="sdk")["Metadata"] == expected
                 sdk.copy_object(Bucket="meta-bucket", Key="sdk-copy", CopySource="meta-bucket/sdk")

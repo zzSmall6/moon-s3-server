@@ -151,6 +151,7 @@ async fn copy_object(
       return
     }
   }
+  let checksum_algorithm = header(request.headers, "x-amz-checksum-algorithm")
   if !body.is_empty() {
     send_error(
       conn,
@@ -164,7 +165,6 @@ async fn copy_object(
   for name, _ in request.headers {
     let name = name.to_string().to_lower()
     if name == "x-amz-copy-source-range" ||
-      name == "x-amz-checksum-algorithm" ||
       name.has_prefix("x-amz-server-side-encryption") ||
       name.has_prefix("x-amz-copy-source-server-side-encryption") {
       send_error(
@@ -320,15 +320,29 @@ async fn copy_object(
   let destination = @fs.create(object_file(config, bucket, key) + ".pending")
   defer destination.close()
   let digest = @crypto.MD5::new()
+  let sha256 = @crypto.SHA256::new()
+  let mut crc32 = 0xffffffffU
   while source.read_some(max_len=65536) is Some(chunk) {
     if !check_upload_disk(config, chunk.length().to_int64(), conn) {
       return
     }
     digest.update(chunk)
+    if checksum_algorithm == "SHA256" {
+      sha256.update(chunk)
+    } else if checksum_algorithm == "CRC32" {
+      crc32 = crc32_update(crc32, chunk)
+    }
     destination.write(chunk)
   }
   destination.sync()
   let etag = @crypto.bytes_to_hex_string(digest.finalize())
+  let checksum = if checksum_algorithm == "SHA256" {
+    @base64.encode(Bytes::from_array(sha256.finalize()).clamped_view())
+  } else if checksum_algorithm == "CRC32" {
+    crc32_encoded(crc32)
+  } else {
+    ""
+  }
   let modified = destination.mtime().0
   conn.set_version(
     commit_object(
@@ -361,7 +375,15 @@ async fn copy_object(
     iso_time(modified) +
     "</LastModified><ETag>\"" +
     etag +
-    "\"</ETag></CopyObjectResult>",
+    "\"</ETag>" +
+    (if checksum_algorithm == "SHA256" {
+      "<ChecksumSHA256>" + checksum + "</ChecksumSHA256>"
+    } else if checksum_algorithm == "CRC32" {
+      "<ChecksumCRC32>" + checksum + "</ChecksumCRC32>"
+    } else {
+      ""
+    }) +
+    "</CopyObjectResult>",
     config.cors_origin,
   )
 }

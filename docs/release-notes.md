@@ -1,5 +1,20 @@
 # Unreleased
 
+## P1 client compatibility
+
+- Presigned object DELETE joins GET/HEAD/PUT; CopyObject accepts CRC32/SHA256
+  checksum algorithms and returns the matching checksum.
+- Default SDK `when_supported` checksum behavior works without opt-out:
+  CRC32/SHA256 checksum headers and unsigned trailers are verified,
+  `Expect: 100-continue` is supported, and `aws-chunked` payload trailers are
+  decoded with trailer-size and decoded-length checks.
+- Checksum-mode responses include the stored full-object SHA-256 only on full
+  GET/HEAD responses; partial responses omit it so SDK response validation does
+  not compare a whole-object digest with range bytes.
+- `STREAMING-UNSIGNED-PAYLOAD-TRAILER` is supported. Signed AWS chunks,
+  signed trailers, and checksum algorithms other than CRC32/SHA-256 remain
+  outside the compatibility boundary.
+
 ## Multipart part checksums
 
 - Initiate accepts `x-amz-checksum-algorithm: CRC32|SHA256`. UploadPart returns

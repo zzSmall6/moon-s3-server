@@ -31,11 +31,44 @@ def pending(port, path, length, prefix, headers=None, chunked=False):
     return connection
 
 
-def response(connection):
+def expecting_continue(port, path, body, headers):
+    connection = socket.create_connection(("127.0.0.1", port), timeout=10)
+    outgoing = dict(headers or {}, host=f"127.0.0.1:{port}", **{
+        "Expect": "100-continue",
+        "Content-Length": str(len(body)),
+    })
+    head = f"PUT {path} HTTP/1.1\r\n" + "".join(f"{name}: {value}\r\n" for name, value in outgoing.items()) + "\r\n"
+    connection.sendall(head.encode())
+    received = b""
+    while b"\r\n\r\n" not in received:
+        received += connection.recv(4096)
+    assert received.startswith(b"HTTP/1.1 100 Continue\r\n"), received
+    connection.sendall(body)
+    return connection
+
+
+def aws_chunked_body(body, checksum):
+    chunks = [body[index:index + 123] for index in range(0, len(body), 123)]
+    encoded = b"".join(f"{len(chunk):x}\r\n".encode() + chunk + b"\r\n" for chunk in chunks)
+    return encoded + b"0\r\nx-amz-checksum-crc32: " + checksum.encode() + b"\r\n\r\n"
+
+
+def aws_chunked_headers(path, port, body, extra=None):
+    return signing_headers("PUT", path, f"127.0.0.1:{port}", "STREAMING-UNSIGNED-PAYLOAD-TRAILER", {
+        "Content-Encoding": "aws-chunked",
+        "x-amz-decoded-content-length": str(len(body)),
+        "x-amz-trailer": "x-amz-checksum-crc32",
+        "x-amz-sdk-checksum-algorithm": "CRC32",
+        **(extra or {}),
+    }, ACCESS_KEY, SECRET_KEY, "us-east-1")
+
+
+def response(connection, close=True):
     reply = http.client.HTTPResponse(connection)
     reply.begin()
     result = reply.status, reply.read()
-    connection.close()
+    if close:
+        connection.close()
     return result
 
 
@@ -66,14 +99,17 @@ def safety(directory):
         invalid = [
             {"Content-MD5": base64.b64encode(b"0" * 16).decode()},
             {"x-amz-checksum-crc32": "AAAAAA=="},
+            {"x-amz-checksum-crc32": ""},
             {"x-amz-content-sha256": "0" * 64},
+            {"x-amz-content-sha256": "STREAMING-UNSIGNED-PAYLOAD-TRAILER"},
         ]
         for index, headers in enumerate(invalid):
             outgoing = digest_headers("PUT", path, port, candidate, headers)
             if "x-amz-content-sha256" in headers:
-                outgoing = signing_headers("PUT", path, f"127.0.0.1:{port}", "0" * 64, {}, ACCESS_KEY, SECRET_KEY, "us-east-1")
+                outgoing = signing_headers("PUT", path, f"127.0.0.1:{port}", headers["x-amz-content-sha256"], {}, ACCESS_KEY, SECRET_KEY, "us-east-1")
             connection = pending(port, path, len(candidate), candidate, outgoing)
-            assert response(connection)[0] == (403 if index == 2 else 400)
+            status = response(connection)[0]
+            assert status == (403 if "x-amz-content-sha256" in headers else 400), (headers, status)
             assert client.request("GET", path)[1] == b"original"
         stalled = pending(port, path, 100000, b"x" * 50000)
         eventually(lambda: metrics(client)["moon_s3_staged_request_bytes"] >= 50000)
@@ -106,6 +142,91 @@ def safety(directory):
         chunks = b"".join(f"{len(part):x}\r\n".encode() + part + b"\r\n" for part in [body[:123], body[123:]]) + b"0\r\n\r\n"
         assert response(pending(port, path, len(body), chunks, headers, chunked=True))[0] == 200
         assert client.request("GET", path)[1] == body
+        trailer_body = b"checksum trailer payload"
+        crc32 = base64.b64encode(zlib.crc32(trailer_body).to_bytes(4, "big")).decode()
+        sha256 = base64.b64encode(hashlib.sha256(trailer_body).digest()).decode()
+
+        def trailer_chunks(name, value, present=True):
+            tail = b"0\r\n" + (f"{name}: {value}\r\n".encode() if present else b"") + b"\r\n"
+            return f"{len(trailer_body):x}\r\n".encode() + trailer_body + b"\r\n" + tail
+
+        trailer_headers = digest_headers("PUT", path, port, trailer_body, {
+            "x-amz-trailer": "x-amz-checksum-crc32",
+            "x-amz-sdk-checksum-algorithm": "CRC32"})
+        assert response(pending(port, path, len(trailer_body),
+                                trailer_chunks("x-amz-checksum-crc32", crc32),
+                                trailer_headers, chunked=True))[0] == 200
+        assert client.request("GET", path)[1] == trailer_body
+        trailer_headers = digest_headers("PUT", path, port, trailer_body, {
+            "x-amz-trailer": "x-amz-checksum-sha256",
+            "x-amz-sdk-checksum-algorithm": "SHA256"})
+        assert response(pending(port, path, len(trailer_body),
+                                trailer_chunks("x-amz-checksum-sha256", sha256),
+                                trailer_headers, chunked=True))[0] == 200
+        trailer_headers = digest_headers("PUT", path, port, trailer_body, {
+            "x-amz-trailer": "x-amz-checksum-crc32",
+            "x-amz-sdk-checksum-algorithm": "CRC32"})
+        assert response(pending(port, path, len(trailer_body),
+                                trailer_chunks("x-amz-checksum-crc32", "AAAAAA=="),
+                                trailer_headers, chunked=True))[0] == 400
+        assert client.request("GET", path)[1] == trailer_body
+        assert response(pending(port, path, len(trailer_body),
+                                trailer_chunks("x-amz-checksum-crc32", crc32, present=False),
+                                trailer_headers, chunked=True))[0] == 400
+        assert client.request("GET", path)[1] == trailer_body
+        unsupported = digest_headers("PUT", path, port, trailer_body, {
+            "x-amz-trailer": "x-amz-checksum-crc32c"})
+        assert response(pending(port, path, len(trailer_body),
+                                trailer_chunks("x-amz-checksum-crc32c", "AAAAAA=="),
+                                unsupported, chunked=True))[0] == 501
+        malformed = digest_headers("PUT", path, port, trailer_body, {
+            "x-amz-trailer": ",x-amz-checksum-crc32",
+            "x-amz-sdk-checksum-algorithm": "CRC32"})
+        assert response(pending(port, path, len(trailer_body),
+                                trailer_chunks("x-amz-checksum-crc32", crc32),
+                                malformed, chunked=True))[0] == 400
+        duplicate = digest_headers("PUT", path, port, trailer_body, {
+            "x-amz-trailer": "x-amz-checksum-crc32,x-amz-checksum-crc32",
+            "x-amz-sdk-checksum-algorithm": "CRC32"})
+        assert response(pending(port, path, len(trailer_body),
+                                trailer_chunks("x-amz-checksum-crc32", crc32),
+                                duplicate, chunked=True))[0] == 400
+        undeclared = digest_headers("PUT", path, port, trailer_body, {
+            "x-amz-sdk-checksum-algorithm": "CRC32"})
+        assert response(pending(port, path, len(trailer_body),
+                                trailer_chunks("x-amz-checksum-crc32", crc32),
+                                undeclared, chunked=True))[0] == 400
+        assert client.request("GET", path)[1] == trailer_body
+        continued_body = b"continue upload payload"
+        continued_headers = digest_headers("PUT", path, port, continued_body)
+        assert response(expecting_continue(port, path, continued_body, continued_headers))[0] == 200
+        assert client.request("GET", path)[1] == continued_body
+        aws_body = b"aws-chunked payload" * 100
+        aws_crc32 = base64.b64encode(zlib.crc32(aws_body).to_bytes(4, "big")).decode()
+        encoded = aws_chunked_body(aws_body, aws_crc32)
+        headers = aws_chunked_headers(path, port, aws_body)
+        status, reply = response(pending(port, path, len(encoded), encoded, headers))
+        assert status == 200, (status, reply)
+        assert client.request("GET", path)[1] == aws_body
+        metadata, _ = client.request("HEAD", path)
+        assert metadata.get("content-encoding", "") == ""
+        bad_encoded = aws_chunked_body(aws_body, "AAAAAA==")
+        headers = aws_chunked_headers(path, port, aws_body)
+        assert response(pending(port, path, len(bad_encoded), bad_encoded, headers))[0] == 400
+        assert client.request("GET", path)[1] == aws_body
+        headers = aws_chunked_headers(path, port, aws_body, {"x-amz-decoded-content-length": str(len(aws_body) + 1)})
+        connection = pending(port, path, len(encoded), encoded, headers)
+        assert response(connection, close=False)[0] == 400
+        assert connection.recv(1) == b""
+        connection.close()
+        assert client.request("GET", path)[1] == aws_body
+        missing = signing_headers("PUT", path, f"127.0.0.1:{port}", "STREAMING-UNSIGNED-PAYLOAD-TRAILER", {
+            "Content-Encoding": "aws-chunked",
+            "x-amz-decoded-content-length": str(len(aws_body)),
+        }, ACCESS_KEY, SECRET_KEY, "us-east-1")
+        assert response(pending(port, path, len(encoded), encoded, missing))[0] == 501
+        assert client.request("GET", path)[1] == aws_body
+        body = aws_body
         client.request("PUT", "/stream-bucket?versioning", b"<VersioningConfiguration><Status>Enabled</Status></VersioningConfiguration>")
         _, upload = client.xml("POST", "/stream-bucket/part?uploads")
         upload_id = upload.findtext("{*}UploadId")

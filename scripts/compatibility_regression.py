@@ -39,8 +39,7 @@ def client_environment(directory):
     environment.update(AWS_ACCESS_KEY_ID=ACCESS_KEY, AWS_SECRET_ACCESS_KEY=SECRET_KEY,
                        AWS_CONFIG_FILE=str(config), AWS_SHARED_CREDENTIALS_FILE=str(directory / "no-credentials"),
                        AWS_DEFAULT_REGION="us-east-1", AWS_EC2_METADATA_DISABLED="true", AWS_PAGER="", AWS_MAX_ATTEMPTS="1",
-                       AWS_REQUEST_CHECKSUM_CALCULATION="when_required",
-                       AWS_RESPONSE_CHECKSUM_VALIDATION="when_required", NO_PROXY="*", no_proxy="*",
+                       NO_PROXY="*", no_proxy="*",
                        MC_CONFIG_DIR=str(directory / "mc"), MC_NO_COLOR="1", MC_QUIET="1")
     return environment
 

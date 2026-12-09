@@ -14,7 +14,10 @@ fn authorize_presigned(
   now : Int64,
   digest? : String,
 ) -> Bool {
-  if !(request.meth is Get || request.meth is Head || request.meth is Put) ||
+  if !(request.meth is Get ||
+    request.meth is Head ||
+    request.meth is Put ||
+    request.meth is Delete) ||
     !header(request.headers, "authorization").is_empty() {
     return false
   }
@@ -93,8 +96,13 @@ fn authorize_presigned(
     return false
   }
   let payload_hash = header(request.headers, "x-amz-content-sha256")
+  if payload_hash == "STREAMING-UNSIGNED-PAYLOAD-TRAILER" &&
+    !aws_chunked_headers_present(request) {
+    return false
+  }
   if !payload_hash.is_empty() &&
     payload_hash != "UNSIGNED-PAYLOAD" &&
+    payload_hash != "STREAMING-UNSIGNED-PAYLOAD-TRAILER" &&
     payload_hash !=
     digest.unwrap_or_else(() => @core.sha256_hex(body.clamped_view())) {
     return false

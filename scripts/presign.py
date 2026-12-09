@@ -20,8 +20,8 @@ def presign(endpoint, bucket, key, access_key, secret_key, method="GET", expires
         raise ValueError("bucket must be a valid 3-63 character bucket name")
     if not key:
         raise ValueError("object key must not be empty")
-    if method not in ("GET", "HEAD", "PUT"):
-        raise ValueError("method must be GET, HEAD or PUT")
+    if method not in ("GET", "HEAD", "PUT", "DELETE"):
+        raise ValueError("method must be GET, HEAD, PUT or DELETE")
     if not 1 <= expires <= 604800:
         raise ValueError("expires must be between 1 and 604800 seconds")
     if not access_key or not secret_key or not access_key.strip() or not secret_key.strip():
@@ -54,7 +54,7 @@ def main():
     parser.add_argument("bucket")
     parser.add_argument("key")
     parser.add_argument("--endpoint", default="http://127.0.0.1:9000")
-    parser.add_argument("--method", choices=["GET", "HEAD", "PUT"], default="GET")
+    parser.add_argument("--method", choices=["GET", "HEAD", "PUT", "DELETE"], default="GET")
     parser.add_argument("--expires", type=int, default=900, help="validity in seconds (1-604800)")
     parser.add_argument("--region", default=os.environ.get("AWS_DEFAULT_REGION", "us-east-1"))
     arguments = parser.parse_args()

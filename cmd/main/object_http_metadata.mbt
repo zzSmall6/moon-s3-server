@@ -44,7 +44,9 @@ fn request_object_http_metadata(request : @http.Request) -> ObjectHttpMetadata {
   {
     cache_control: header(request.headers, "cache-control"),
     content_disposition: header(request.headers, "content-disposition"),
-    content_encoding: header(request.headers, "content-encoding"),
+    content_encoding: content_encoding_without_aws_chunked(
+      header(request.headers, "content-encoding"),
+    ),
     content_language: header(request.headers, "content-language"),
     expires: header(request.headers, "expires"),
   }
