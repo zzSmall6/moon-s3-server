@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 import argparse
+import base64
 import concurrent.futures
 import hashlib
 import http.client
@@ -12,6 +13,7 @@ import tempfile
 import time
 import urllib.parse
 import xml.etree.ElementTree as ET
+import zlib
 
 from auth_regression import ACCESS_KEY, SECRET_KEY, sign
 
@@ -44,8 +46,11 @@ def main():
         finally:
             connection.close()
 
-    def initiate(target=path):
-        status, _, body = request("POST", target + "?uploads", headers={"Content-Type": "application/x-multipart-test"})
+    def initiate(target=path, algorithm=None):
+        headers = {"Content-Type": "application/x-multipart-test"}
+        if algorithm:
+            headers["x-amz-checksum-algorithm"] = algorithm
+        status, _, body = request("POST", target + "?uploads", headers=headers)
         assert status == 200, (status, body)
         upload = ET.fromstring(body).findtext("s3:UploadId", namespaces=NS)
         assert upload and len(upload) == 64
@@ -64,6 +69,29 @@ def main():
             entry = ET.SubElement(document, "Part")
             ET.SubElement(entry, "PartNumber").text = str(number)
             ET.SubElement(entry, "ETag").text = etag
+        return request("POST", target + "?uploadId=" + upload, ET.tostring(document))
+
+    def checksum_value(algorithm, payload):
+        if algorithm == "SHA256":
+            return base64.b64encode(hashlib.sha256(payload).digest()).decode()
+        return base64.b64encode(zlib.crc32(payload).to_bytes(4, "big")).decode()
+
+    def part_with_checksum(upload, number, payload, algorithm, target):
+        checksum = checksum_value(algorithm, payload)
+        status, headers, body = request(
+            "PUT", target + f"?uploadId={upload}&partNumber={number}", payload,
+            {f"x-amz-checksum-{algorithm.lower()}": checksum})
+        assert status == 200, (status, body)
+        assert headers[f"x-amz-checksum-{algorithm.lower()}"] == checksum
+        return headers["ETag"], checksum
+
+    def complete_with_checksums(upload, parts, algorithm, target):
+        document = ET.Element("CompleteMultipartUpload")
+        for number, etag, checksum in parts:
+            entry = ET.SubElement(document, "Part")
+            ET.SubElement(entry, "PartNumber").text = str(number)
+            ET.SubElement(entry, "ETag").text = etag
+            ET.SubElement(entry, "Checksum" + algorithm).text = checksum
         return request("POST", target + "?uploadId=" + upload, ET.tostring(document))
 
     def error(response, status, code):
@@ -206,6 +234,58 @@ def main():
                 assert [(part.findtext("s3:PartNumber", namespaces=NS), part.findtext("s3:Size", namespaces=NS))
                         for part in listed] == [("1", str(len(first))), ("2", str(len(last)))]
 
+                checksum_path = "/" + bucket + "/checksum-multipart"
+                error(request("POST", checksum_path + "?uploads",
+                              headers={"x-amz-checksum-algorithm": "CRC32C"}), 501, "NotImplemented")
+                sha_upload = initiate(checksum_path, "SHA256")
+                sha_first, sha_first_digest = part_with_checksum(
+                    sha_upload, 1, first, "SHA256", checksum_path)
+                sha_last, sha_last_digest = part_with_checksum(
+                    sha_upload, 2, last, "SHA256", checksum_path)
+                wrong = complete_with_checksums(
+                    sha_upload,
+                    [(1, sha_first, sha_first_digest),
+                     (2, sha_last, base64.b64encode(b"0" * 32).decode())],
+                    "SHA256", checksum_path)
+                error(wrong, 400, "InvalidPart")
+                page = list_parts(sha_upload, "", checksum_path)
+                assert page.findtext("s3:ChecksumAlgorithm", namespaces=NS) == "SHA256"
+                assert [item.findtext("s3:ChecksumSHA256", namespaces=NS)
+                        for item in page.findall("s3:Part", NS)] == [sha_first_digest, sha_last_digest]
+                status, _, body = complete_with_checksums(
+                    sha_upload,
+                    [(1, sha_first, sha_first_digest), (2, sha_last, sha_last_digest)],
+                    "SHA256", checksum_path)
+                assert status == 200, (status, body)
+                assert request("GET", checksum_path)[2] == first + last
+                status, _, body = request("GET", checksum_path + "?attributes",
+                                          headers={"x-amz-object-attributes": "ObjectParts,Checksum"})
+                assert status == 200, (status, body)
+                document = ET.fromstring(body)
+                assert document.findtext("s3:Checksum/s3:ChecksumType", namespaces=NS) == "FULL_OBJECT"
+                assert document.findtext("s3:Checksum/s3:ChecksumSHA256", namespaces=NS) == \
+                    base64.b64encode(hashlib.sha256(first + last).digest()).decode()
+                assert [(item.findtext("s3:PartNumber", namespaces=NS),
+                         item.findtext("s3:ChecksumSHA256", namespaces=NS))
+                        for item in document.findall("s3:ObjectParts/s3:Part", NS)] == \
+                    [("1", sha_first_digest), ("2", sha_last_digest)]
+
+                crc_path = "/" + bucket + "/crc32-multipart"
+                crc_upload = initiate(crc_path, "CRC32")
+                crc_payload = b"crc32 multipart payload"
+                crc_etag, crc_digest = part_with_checksum(
+                    crc_upload, 1, crc_payload, "CRC32", crc_path)
+                page = list_parts(crc_upload, "", crc_path)
+                assert page.findtext("s3:Part/s3:ChecksumCRC32", namespaces=NS) == crc_digest
+                status, _, body = complete_with_checksums(
+                    crc_upload, [(1, crc_etag, crc_digest)], "CRC32", crc_path)
+                assert status == 200, (status, body)
+                status, _, body = request("GET", crc_path + "?attributes",
+                                          headers={"x-amz-object-attributes": "ObjectParts"})
+                assert status == 200, (status, body)
+                assert ET.fromstring(body).findtext(
+                    "s3:ObjectParts/s3:Part/s3:ChecksumCRC32", namespaces=NS) == crc_digest
+
                 aborted = initiate()
                 part(aborted, 1, b"discarded")
                 assert request("DELETE", path + "?uploadId=" + aborted)[0] == 204
@@ -243,6 +323,26 @@ def main():
                                           headers={"x-amz-object-attributes": "ObjectParts"})
                 assert status == 200, (status, body)
                 assert len(ET.fromstring(body).findall("s3:ObjectParts/s3:Part", NS)) == 2
+
+                versioned_checksum_path = versioned_bucket + "/checksum"
+                versioned_checksum = initiate(versioned_checksum_path, "SHA256")
+                checksum_payload = b"versioned checksum payload"
+                checksum_etag, checksum_digest = part_with_checksum(
+                    versioned_checksum, 1, checksum_payload, "SHA256",
+                    versioned_checksum_path)
+                status, completed_headers, body = complete_with_checksums(
+                    versioned_checksum, [(1, checksum_etag, checksum_digest)],
+                    "SHA256", versioned_checksum_path)
+                assert status == 200, (status, body)
+                checksum_version = next(value for name, value in completed_headers.items()
+                                        if name.lower() == "x-amz-version-id")
+                status, _, body = request(
+                    "GET", versioned_checksum_path + "?attributes&versionId=" + checksum_version,
+                    headers={"x-amz-object-attributes": "ObjectParts"})
+                assert status == 200, (status, body)
+                assert ET.fromstring(body).findtext(
+                    "s3:ObjectParts/s3:Part/s3:ChecksumSHA256",
+                    namespaces=NS) == checksum_digest
 
                 pending = [initiate(), initiate(), initiate("/" + bucket + "/z")]
                 found = []
@@ -334,11 +434,68 @@ def main():
                         assert downloaded.digest() == expected_hash.digest()
                         with client.get_object(**parameters, Range="bytes=10485750-10485780")["Body"] as body:
                             assert body.read() == chunk[-10:] + chunk[:21]
+                        checksum_key = "sdk/checksum.bin"
+                        checksum_parameters = {"Bucket": bucket, "Key": checksum_key}
+                        checksum_upload = client.create_multipart_upload(
+                            **checksum_parameters, ChecksumAlgorithm="SHA256")["UploadId"]
+                        checksum_parts = []
+                        checksum_chunk = bytes(range(256)) * (5 * 1024 * 1024 // 256)
+                        for number in (1, 2):
+                            digest = base64.b64encode(
+                                hashlib.sha256(checksum_chunk).digest()).decode()
+                            uploaded = client.upload_part(
+                                **checksum_parameters, UploadId=checksum_upload,
+                                PartNumber=number, Body=checksum_chunk,
+                                ChecksumAlgorithm="SHA256", ChecksumSHA256=digest)
+                            assert uploaded["ChecksumSHA256"] == digest
+                            checksum_parts.append({
+                                "PartNumber": number,
+                                "ETag": uploaded["ETag"],
+                                "ChecksumSHA256": digest,
+                            })
+                        listed = client.list_parts(
+                            **checksum_parameters, UploadId=checksum_upload)
+                        assert listed["ChecksumAlgorithm"] == "SHA256"
+                        assert [item["ChecksumSHA256"] for item in listed["Parts"]] == \
+                            [item["ChecksumSHA256"] for item in checksum_parts]
+                        client.complete_multipart_upload(
+                            **checksum_parameters, UploadId=checksum_upload,
+                            MultipartUpload={"Parts": checksum_parts})
+                        attributes = client.get_object_attributes(
+                            **checksum_parameters, ObjectAttributes=["ObjectParts"])
+                        assert [item["ChecksumSHA256"]
+                                for item in attributes["ObjectParts"]["Parts"]] == \
+                            [item["ChecksumSHA256"] for item in checksum_parts]
+                        client.delete_object(**checksum_parameters)
+                        copy_source_key = "sdk/copy-source.bin"
+                        copy_payload = b"multipart copy checksum payload"
+                        client.put_object(Bucket=bucket, Key=copy_source_key, Body=copy_payload)
+                        copied_key = "sdk/copied.bin"
+                        copied_upload = client.create_multipart_upload(
+                            Bucket=bucket, Key=copied_key, ChecksumAlgorithm="SHA256")["UploadId"]
+                        copied = client.upload_part_copy(
+                            Bucket=bucket, Key=copied_key, UploadId=copied_upload,
+                            PartNumber=1,
+                            CopySource={"Bucket": bucket, "Key": copy_source_key})
+                        copied_checksum = copied["CopyPartResult"]["ChecksumSHA256"]
+                        assert copied_checksum == base64.b64encode(
+                            hashlib.sha256(copy_payload).digest()).decode()
+                        client.complete_multipart_upload(
+                            Bucket=bucket, Key=copied_key, UploadId=copied_upload,
+                            MultipartUpload={"Parts": [{
+                                "PartNumber": 1,
+                                "ETag": copied["CopyPartResult"]["ETag"],
+                                "ChecksumSHA256": copied_checksum,
+                            }]})
+                        with client.get_object(Bucket=bucket, Key=copied_key)["Body"] as body:
+                            assert body.read() == copy_payload
+                        client.delete_object(Bucket=bucket, Key=copied_key)
+                        client.delete_object(Bucket=bucket, Key=copy_source_key)
                         sdk_abort = client.create_multipart_upload(**parameters)["UploadId"]
                         client.abort_multipart_upload(**parameters, UploadId=sdk_abort)
                         assert not client.list_multipart_uploads(Bucket=bucket).get("Uploads")
                         client.delete_object(**parameters)
-                        print("Botocore multipart passed: lifecycle and 100 MiB SHA-256 round trip with cross-part Range.")
+                        print("Botocore multipart passed: lifecycle, SHA-256 part checksums and 100 MiB round trip with cross-part Range.")
                     finally:
                         client.close()
             except BaseException:

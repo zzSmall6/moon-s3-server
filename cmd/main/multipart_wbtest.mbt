@@ -7,7 +7,7 @@ test "multipart completion XML accepts SDK layouts and validates structure" {
       etag +
       "\"</ETag></Part></CompleteMultipartUpload>",
     ),
-    Some([(1, etag)]),
+    Some([{ number: 1, etag, checksum_algorithm: "", checksum: "", }]),
   )
   assert_eq(
     parse_completed_parts(
@@ -15,7 +15,18 @@ test "multipart completion XML accepts SDK layouts and validates structure" {
       etag +
       "&quot;</ETag><PartNumber>10000</PartNumber></Part>\n</CompleteMultipartUpload>",
     ),
-    Some([(10000, etag)]),
+    Some([{ number: 10000, etag, checksum_algorithm: "", checksum: "", }]),
+  )
+  let checksum = "47DEQpj8HBSa+/TImW+5JCeuQeRkm5NMpJWZG3hSuFU="
+  assert_eq(
+    parse_completed_parts(
+      "<CompleteMultipartUpload><Part><ChecksumSHA256>" +
+      checksum +
+      "</ChecksumSHA256><PartNumber>1</PartNumber><ETag>\"" +
+      etag +
+      "\"</ETag></Part></CompleteMultipartUpload>",
+    ),
+    Some([{ number: 1, etag, checksum_algorithm: "SHA256", checksum, }]),
   )
   for
     text in [
@@ -34,6 +45,22 @@ test "multipart completion XML accepts SDK layouts and validates structure" {
       "<CompleteMultipartUpload><Part><PartNumber>1</PartNumber><ETag>" +
       etag +
       "</ETag><Extra/></Part></CompleteMultipartUpload>",
+      "<CompleteMultipartUpload><Part><PartNumber>1</PartNumber><ETag>" +
+      etag +
+      "</ETag><ChecksumSHA256>bad</ChecksumSHA256></Part></CompleteMultipartUpload>",
+      "<CompleteMultipartUpload><Part><PartNumber>1</PartNumber><ETag>" +
+      etag +
+      "</ETag><ChecksumSHA256></ChecksumSHA256></Part></CompleteMultipartUpload>",
+      "<CompleteMultipartUpload><Part><PartNumber>1</PartNumber><ETag>" +
+      etag +
+      "</ETag><ChecksumCRC32>" +
+      checksum +
+      "</ChecksumCRC32></Part></CompleteMultipartUpload>",
+      "<CompleteMultipartUpload><Part><PartNumber>1</PartNumber><ETag>" +
+      etag +
+      "</ETag><ChecksumSHA256>" +
+      checksum +
+      "</ChecksumSHA256><ChecksumCRC32>AAAAAA==</ChecksumCRC32></Part></CompleteMultipartUpload>",
       "<!DOCTYPE x><CompleteMultipartUpload></CompleteMultipartUpload>",
     ] {
     assert_eq(parse_completed_parts(text), None)

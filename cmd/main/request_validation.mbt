@@ -93,9 +93,15 @@ fn unsupported_headers(request : @http.Request) -> Bool {
       name.has_prefix("x-amz-checksum-") &&
       name != "x-amz-checksum-crc32" &&
       name != "x-amz-checksum-sha256" &&
+      name != "x-amz-checksum-algorithm" &&
       !(name == "x-amz-checksum-mode" &&
       (request.meth is Get || request.meth is Head) &&
       header(request.headers, name) == "ENABLED")
+    ) ||
+    (
+      name == "x-amz-checksum-algorithm" &&
+      header(request.headers, name) != "CRC32" &&
+      header(request.headers, name) != "SHA256"
     ) ||
     (
       name == "x-amz-sdk-checksum-algorithm" &&

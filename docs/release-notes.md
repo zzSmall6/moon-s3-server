@@ -1,3 +1,14 @@
+# Unreleased
+
+## Multipart part checksums
+
+- Initiate accepts `x-amz-checksum-algorithm: CRC32|SHA256`. UploadPart returns
+  the matching checksum header; ListParts, CopyPart and ObjectParts report
+  per-part checksums; Complete validates checksum entries against stored parts.
+- Part metadata records remain compatible with older three-column rows and are
+  bounded at 2 MiB. Composite multipart object checksums are not implemented;
+  GetObjectAttributes continues to report the stored full-object SHA-256.
+
 # v0.1.4
 
 ## Object-key identity fix

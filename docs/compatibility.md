@@ -68,16 +68,20 @@ This configuration provides no evidence of IAM compatibility.
 | Listing | ListObjects V1/V2, prefix, delimiter, pagination, URL encoding; V1 marker and V2 cursor/start-after | XML character references preserve carriage returns in keys and markers; use `encoding-type=url` for characters XML 1.0 cannot represent. V1 includes owner; V2 `fetch-owner=true` returns the service owner `moonbit`; tokens do not provide a snapshot |
 | Objects | PUT/GET/HEAD/DELETE, ETag, Content-Type, custom metadata, standard HTTP metadata, object tags, object attributes, object ACLs, one Range, read/write conditions, response header overrides | Custom metadata limited to 2 KiB ASCII; tags limited to ten pairs with the [documented profile](tagging.md); HTTP metadata limited to 8 KiB total and control-character-free; ACLs limited to owner/`AllUsers`/`AuthenticatedUsers`; only `STANDARD` storage class; no encryption |
 | Copy | CopyObject and UploadPartCopy, source conditions/version selection; CopyObject COPY/REPLACE metadata and tags independently | CopyObject and copied part limit 5 GiB; part range must be explicit `bytes=first-last` or omitted; UploadPartCopy does not alter destination tags |
-| Multipart | Initiate, upload/list parts, list uploads, complete, abort, startup recovery, expiration | 1–10000 parts; 5 MiB minimum except last; parts must fit request and shared staging limits |
+| Multipart | Initiate, upload/list parts, list uploads, complete, abort, startup recovery, expiration; CRC32/SHA256 part checksums | 1–10000 parts; 5 MiB minimum except last; parts must fit request and shared staging limits; no composite multipart object checksum |
 | Batch delete | `POST /bucket?delete`, 1–1000 keys, optional VersionId, Quiet, per-key errors | At most 1 MiB XML; no conditional object fields, MFA, object-lock retention or batch-wide conditions |
-| Integrity | Content-MD5 plus CRC32 and SHA-256 request checksum verification; stored SHA-256 response checksum | Other checksum algorithms and checksum trailers rejected |
+| Integrity | Content-MD5 plus CRC32 and SHA-256 request checksum verification; multipart part checksums; stored full-object SHA-256 response checksum | Other checksum algorithms and checksum trailers rejected; multipart completion does not emit a composite checksum |
 | Settings | Bucket CORS, enable/suspend versioning, bucket tags, restricted public-read policies, policy status, restricted bucket ACLs | General IAM, lifecycle, replication and encryption configuration outside the contract |
 
 `GetObjectAttributes` supports ETag, checksum, storage class, object size and
 multipart parts. New completions store bounded part sidecars; `ObjectParts`
 honors the max-parts and marker headers and reports total, next marker and
-truncation. Older multipart objects retain only their ETag count. Offline
-checks, backups and restores validate and preserve the sidecars.
+truncation. When the upload declares `x-amz-checksum-algorithm`, UploadPart,
+ListParts and ObjectParts report CRC32 or SHA256 checksums; Complete validates
+supplied part checksums. The checksum field remains the server-computed
+full-object SHA-256, not an AWS composite multipart checksum. Older multipart
+objects retain only their ETag count. Offline checks, backups and restores
+validate and preserve the sidecars.
 
 Batch deletion validates the entire document before deleting any object.
 After validation, entries execute sequentially under the mutation lock using
@@ -139,6 +143,11 @@ Verified for v0.1.2 source `7e90110` with `moonc v1.0.0-rc1` on Linux x86-64; se
 - Local regression additionally covers malformed batch XML without partial
   deletion, authentication, MD5 mismatch, Quiet, long keys, version deletion,
   marker restoration and persistence after restart.
+
+Source `63a1d93`, including persisted multipart object attributes, passed the
+same pinned clients and SDK suites on 2026-12-09:
+[compatibility report](acceptance/compatibility-63a1d93.json) and
+[SDK log](acceptance/sdk-63a1d93.log).
 
 The single-machine delivery acceptance is complete, including deployment and
 backup/restore on the current Linux host. Long-duration load, machine power-loss

@@ -1,8 +1,24 @@
 ///|
+#derive(Eq, Debug)
 struct ObjectPart {
   number : Int32
   etag : String
   size : Int64
+  checksum_algorithm : String
+  checksum : String
+}
+
+///|
+fn valid_part_checksum(algorithm : String, value : String) -> Bool {
+  let expected = if algorithm == "SHA256" {
+    32
+  } else if algorithm == "CRC32" {
+    4
+  } else {
+    return false
+  }
+  let bytes = @base64.decode(value) catch { _ => return false }
+  bytes.length() == expected && @base64.encode(bytes.clamped_view()) == value
 }
 
 ///|
@@ -28,8 +44,11 @@ fn object_parts_record(etag : String, parts : Array[ObjectPart]) -> String {
       " " +
       part.etag +
       " " +
-      part.size.to_string() +
-      "\n"
+      part.size.to_string()
+    if !part.checksum_algorithm.is_empty() {
+      text += " " + part.checksum_algorithm + " " + part.checksum
+    }
+    text += "\n"
   }
   text
 }
@@ -46,6 +65,7 @@ fn parse_object_parts_record(text : String) -> (String, Array[ObjectPart])? {
   }
   let parts : Array[ObjectPart] = []
   let mut previous = 0
+  let mut algorithm = ""
   for index in 1..<lines.length() {
     let line = lines[index]
     if line.is_empty() {
@@ -55,7 +75,7 @@ fn parse_object_parts_record(text : String) -> (String, Array[ObjectPart])? {
       return None
     }
     let columns = line.split(" ").to_array()
-    if columns.length() != 3 {
+    if columns.length() != 3 && columns.length() != 5 {
       return None
     }
     let number = match parse_list_number(Some(columns[0].to_owned()), 0) {
@@ -73,8 +93,29 @@ fn parse_object_parts_record(text : String) -> (String, Array[ObjectPart])? {
       Some(size) if size >= 0L => size
       _ => return None
     }
-    parts.push({ number, etag: part_etag, size, })
+    let (checksum_algorithm, checksum) = if columns.length() == 5 {
+      let checksum_algorithm = columns[3].to_owned()
+      let checksum = columns[4].to_owned()
+      if !valid_part_checksum(checksum_algorithm, checksum) ||
+        (!algorithm.is_empty() && algorithm != checksum_algorithm) {
+        return None
+      }
+      algorithm = checksum_algorithm
+      (checksum_algorithm, checksum)
+    } else {
+      if !algorithm.is_empty() {
+        return None
+      }
+      ("", "")
+    }
+    parts.push({ number, etag: part_etag, size, checksum_algorithm, checksum, })
     previous = number
+  }
+  if !parts.is_empty() {
+    let first = parts[0].checksum_algorithm
+    if parts.any(part => part.checksum_algorithm != first) {
+      return None
+    }
   }
   Some((etag, parts))
 }
@@ -128,8 +169,8 @@ async fn read_object_parts(
   if !@fs.exists(path) {
     return None
   }
-  if @fs.file_size(path) > 1048576L {
-    raise Failure("Object parts record exceeds 1 MiB")
+  if @fs.file_size(path) > 2097152L {
+    raise Failure("Object parts record exceeds 2 MiB")
   }
   let text = @utf8.decode(@fs.read_file(path).binary().clamped_view())
   let (stored_etag, parts) = match parse_object_parts_record(text) {

@@ -3,11 +3,22 @@ struct MultipartUpload {
   id : String
   key : String
   content_type : String
+  checksum_algorithm : String
   user_metadata : String
   tags : String
   acl : String
   http_metadata : ObjectHttpMetadata
   initiated : Int64
+}
+
+///|
+fn stored_checksum_algorithm(text : String) -> String raise {
+  let value = meta_value(text, "checksum-algorithm")
+  if value.is_empty() || value == "SHA256" || value == "CRC32" {
+    value
+  } else {
+    raise Failure("Invalid multipart checksum algorithm record")
+  }
 }
 
 ///|
@@ -57,6 +68,7 @@ async fn load_upload(
     key,
     initiated,
     content_type: meta_value(text, "content-type"),
+    checksum_algorithm: stored_checksum_algorithm(text),
     tags: stored_tags(upload_dir(config, bucket, id) + "/manifest"),
     user_metadata: stored_user_metadata(
       upload_dir(config, bucket, id) + "/manifest",
@@ -117,15 +129,66 @@ async fn cleanup_multipart(config : Config) -> Unit {
 }
 
 ///|
-async fn part_digest(path : String) -> (String, Int64, FixedArray[Byte]) {
+#derive(Eq, Debug)
+struct PartDigest {
+  etag : String
+  size : Int64
+  md5 : FixedArray[Byte]
+  checksum : String
+}
+
+///|
+async fn part_digest(path : String, checksum_algorithm : String) -> PartDigest {
   let file = @fs.open(path, mode=ReadOnly)
   defer file.close()
   let hash = @crypto.MD5::new()
+  let sha256 = @crypto.SHA256::new()
+  let mut crc32 = 0xffffffffU
   while file.read_some(max_len=65536) is Some(chunk) {
     hash.update(chunk)
+    if checksum_algorithm == "SHA256" {
+      sha256.update(chunk)
+    } else if checksum_algorithm == "CRC32" {
+      crc32 = crc32_update(crc32, chunk)
+    }
   }
   let digest = hash.finalize()
-  (@crypto.bytes_to_hex_string(digest), file.size(), digest)
+  let checksum = if checksum_algorithm == "SHA256" {
+    @base64.encode(Bytes::from_array(sha256.finalize()).clamped_view())
+  } else if checksum_algorithm == "CRC32" {
+    crc32_encoded(crc32)
+  } else {
+    ""
+  }
+  {
+    etag: @crypto.bytes_to_hex_string(digest),
+    size: file.size(),
+    md5: digest,
+    checksum,
+  }
+}
+
+///|
+async fn crc32_file(path : String) -> String {
+  let file = @fs.open(path, mode=ReadOnly)
+  defer file.close()
+  let mut crc32 = 0xffffffffU
+  while file.read_some(max_len=65536) is Some(chunk) {
+    crc32 = crc32_update(crc32, chunk)
+  }
+  crc32_encoded(crc32)
+}
+
+///|
+fn bytes_sha256_base64(body : Bytes) -> String {
+  let hash = @crypto.SHA256::new()
+  hash.update(body)
+  @base64.encode(Bytes::from_array(hash.finalize()).clamped_view())
+}
+
+///|
+fn bytes_crc32_base64(body : Bytes) -> String {
+  crc32_encoded(crc32_update(0xffffffffU, body))
 }
 
 ///|
@@ -150,6 +213,19 @@ async fn initiate_upload(
     }
   }
   let id = @crypto.bytes_to_hex_string(random)
+  let checksum_algorithm = header(request.headers, "x-amz-checksum-algorithm")
+  if !checksum_algorithm.is_empty() &&
+    checksum_algorithm != "SHA256" &&
+    checksum_algorithm != "CRC32" {
+    send_error(
+      conn,
+      501,
+      "NotImplemented",
+      "Multipart checksums support CRC32 and SHA256 only.",
+      config.cors_origin,
+    )
+    return
+  }
   let base = bucket_dir(config, bucket) + "/.uploads"
   @fs.mkdir(base, allow_exist=true)
   let directory = upload_dir(config, bucket, id)
@@ -179,6 +255,11 @@ async fn initiate_upload(
     "\ninitiated=" +
     (@env.now() / 1000UL).to_string() +
     "\n" +
+    (if checksum_algorithm.is_empty() {
+      ""
+    } else {
+      "checksum-algorithm=" + checksum_algorithm + "\n"
+    }) +
     user_metadata_record(request_user_metadata(request).unwrap()) +
     tags_record(request_tags(request).unwrap()) +
     acl_record(
@@ -200,7 +281,13 @@ async fn initiate_upload(
     @core.xml_escape(key) +
     "</Key><UploadId>" +
     id +
-    "</UploadId></InitiateMultipartUploadResult>",
+    "</UploadId>" +
+    (if checksum_algorithm.is_empty() {
+      ""
+    } else {
+      "<ChecksumAlgorithm>" + checksum_algorithm + "</ChecksumAlgorithm>"
+    }) +
+    "</InitiateMultipartUploadResult>",
     config.cors_origin,
   )
 }
@@ -234,11 +321,36 @@ async fn upload_part(
     Some(staged) => staged.md5
     None => @core.md5_hex(body.clamped_view())
   }
+  let checksum = match upload.checksum_algorithm {
+    "SHA256" =>
+      match staged {
+        Some(staged) => sha256_base64(staged.sha256).unwrap_or("")
+        None => bytes_sha256_base64(body)
+      }
+    "CRC32" =>
+      match staged {
+        Some(staged) =>
+          if staged.crc32.is_empty() {
+            match staged.path {
+              Some(path) => crc32_file(path)
+              None => bytes_crc32_base64(staged.data)
+            }
+          } else {
+            staged.crc32
+          }
+        None => bytes_crc32_base64(body)
+      }
+    _ => ""
+  }
   match staged {
-    Some(staged) => {
-      @fs.rename(staged.path.unwrap(), temporary, replace=true)
-      sync_directory(config.root)
-    }
+    Some(staged) =>
+      match staged.path {
+        Some(path) => {
+          @fs.rename(path, temporary, replace=true)
+          sync_directory(config.root)
+        }
+        None => @fs.write_file(temporary, staged.data, sync=Full)
+      }
     None => @fs.write_file(temporary, body, sync=Full)
   }
   let inventory_valid = config.inventory_valid
@@ -247,11 +359,22 @@ async fn upload_part(
   sync_directory(upload_dir(config, bucket, upload.id))
   inventory_update_upload(config, bucket, upload.id)
   config.inventory_valid = inventory_valid
-  conn.send_response(200, "OK", extra_headers={
+  let headers : Map[@http.CaseInsensitiveString, String] = {
     "ETag": "\"" + etag + "\"",
     "Access-Control-Allow-Origin": config.cors_origin,
     "Access-Control-Expose-Headers": "ETag",
-  })
+  }
+  if !checksum.is_empty() {
+    let name = if upload.checksum_algorithm == "SHA256" {
+      "x-amz-checksum-sha256"
+    } else {
+      "x-amz-checksum-crc32"
+    }
+    headers[@http.CaseInsensitiveString(name)] = checksum
+    headers[@http.CaseInsensitiveString("Access-Control-Expose-Headers")] = "ETag, " +
+      name
+  }
+  conn.send_response(200, "OK", extra_headers=headers)
   conn.end_response()
 }
 
@@ -317,20 +440,34 @@ async fn list_parts(
     maximum.to_string() +
     "</MaxParts><IsTruncated>" +
     truncated.to_string() +
-    "</IsTruncated>"
+    "</IsTruncated>" +
+    (if upload.checksum_algorithm.is_empty() {
+      ""
+    } else {
+      "<ChecksumAlgorithm>" + upload.checksum_algorithm + "</ChecksumAlgorithm>"
+    })
   for index in 0..<count {
     let number = numbers[index]
     let path = directory + "/part." + number.to_string()
-    let (etag, size, _) = part_digest(path)
+    let digest = part_digest(path, upload.checksum_algorithm)
     xml += "<Part><PartNumber>" +
       number.to_string() +
       "</PartNumber><LastModified>" +
       iso_time(file_modified(path)) +
       "</LastModified><ETag>\"" +
-      etag +
+      digest.etag +
       "\"</ETag><Size>" +
-      size.to_string() +
-      "</Size></Part>"
+      digest.size.to_string() +
+      "</Size>"
+    if !digest.checksum.is_empty() {
+      let name = if upload.checksum_algorithm == "SHA256" {
+        "ChecksumSHA256"
+      } else {
+        "ChecksumCRC32"
+      }
+      xml += "<" + name + ">" + digest.checksum + "</" + name + ">"
+    }
+    xml += "</Part>"
   }
   send_xml(conn, 200, "OK", xml + "</ListPartsResult>", config.cors_origin)
 }
@@ -366,8 +503,8 @@ async fn complete_upload(
   let part_metadata : Array[ObjectPart] = []
   let mut previous = 0
   let mut total = 0L
-  for (number, _) in parts {
-    if number <= previous {
+  for part in parts {
+    if part.number <= previous {
       send_error(
         conn,
         400,
@@ -377,11 +514,11 @@ async fn complete_upload(
       )
       return
     }
-    previous = number
+    previous = part.number
   }
   for index in 0..<parts.length() {
-    let (number, expected) = parts[index]
-    let path = directory + "/part." + number.to_string()
+    let part = parts[index]
+    let path = directory + "/part." + part.number.to_string()
     if !@fs.exists(path) {
       send_error(
         conn,
@@ -392,8 +529,8 @@ async fn complete_upload(
       )
       return
     }
-    let (etag, size, digest) = part_digest(path)
-    if expected != etag {
+    let digest = part_digest(path, upload.checksum_algorithm)
+    if part.etag != digest.etag {
       send_error(
         conn,
         400,
@@ -403,7 +540,22 @@ async fn complete_upload(
       )
       return
     }
-    if index < parts.length() - 1 && size < 5242880L {
+    if !part.checksum_algorithm.is_empty() &&
+      (
+        upload.checksum_algorithm.is_empty() ||
+        part.checksum_algorithm != upload.checksum_algorithm ||
+        part.checksum != digest.checksum
+      ) {
+      send_error(
+        conn,
+        400,
+        "InvalidPart",
+        "A requested part checksum does not match.",
+        config.cors_origin,
+      )
+      return
+    }
+    if index < parts.length() - 1 && digest.size < 5242880L {
       send_error(
         conn,
         400,
@@ -413,7 +565,7 @@ async fn complete_upload(
       )
       return
     }
-    total += size
+    total += digest.size
     if total > 5497558138880L {
       send_error(
         conn,
@@ -424,10 +576,16 @@ async fn complete_upload(
       )
       return
     }
-    for byte in digest {
+    for byte in digest.md5 {
       digests.push(byte)
     }
-    part_metadata.push({ number, etag, size, })
+    part_metadata.push({
+      number: part.number,
+      etag: digest.etag,
+      size: digest.size,
+      checksum_algorithm: upload.checksum_algorithm,
+      checksum: digest.checksum,
+    })
   }
   let etag = @core.md5_hex(Bytes::from_array(digests).clamped_view()) +
     "-" +
@@ -448,13 +606,13 @@ async fn complete_upload(
   }
   let file = @fs.create(assembled, allow_existing=true)
   defer file.close()
-  for (number, _) in parts {
-    let part = @fs.open(
-      directory + "/part." + number.to_string(),
+  for part in parts {
+    let source = @fs.open(
+      directory + "/part." + part.number.to_string(),
       mode=ReadOnly,
     )
-    defer part.close()
-    while part.read_some(max_len=65536) is Some(chunk) {
+    defer source.close()
+    while source.read_some(max_len=65536) is Some(chunk) {
       if !check_upload_disk(config, chunk.length().to_int64(), conn) {
         return
       }

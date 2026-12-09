@@ -38,6 +38,18 @@ async fn copy_part(
     )
     return
   }
+  let requested_algorithm = header(request.headers, "x-amz-checksum-algorithm")
+  if !requested_algorithm.is_empty() &&
+    requested_algorithm != upload.checksum_algorithm {
+    send_error(
+      conn,
+      400,
+      "InvalidRequest",
+      "The requested checksum algorithm must match the multipart upload.",
+      config.cors_origin,
+    )
+    return
+  }
   if !body.is_empty() {
     send_error(
       conn,
@@ -200,6 +212,8 @@ async fn copy_part(
   let destination = @fs.create(temporary, allow_existing=true)
   defer destination.close()
   let digest = @crypto.MD5::new()
+  let sha256 = @crypto.SHA256::new()
+  let mut crc32 = 0xffffffffU
   let mut copied = 0L
   while copied < size {
     let count = if size - copied > 65536L {
@@ -212,6 +226,11 @@ async fn copy_part(
       return
     }
     digest.update(chunk)
+    if upload.checksum_algorithm == "SHA256" {
+      sha256.update(chunk)
+    } else if upload.checksum_algorithm == "CRC32" {
+      crc32 = crc32_update(crc32, chunk)
+    }
     destination.write(chunk)
     copied += count.to_int64()
   }
@@ -230,6 +249,20 @@ async fn copy_part(
     )] = version.id
   }
   let etag = @crypto.bytes_to_hex_string(digest.finalize())
+  let checksum = if upload.checksum_algorithm == "SHA256" {
+    @base64.encode(Bytes::from_array(sha256.finalize()).clamped_view())
+  } else if upload.checksum_algorithm == "CRC32" {
+    crc32_encoded(crc32)
+  } else {
+    ""
+  }
+  let checksum_xml = if checksum.is_empty() {
+    ""
+  } else if upload.checksum_algorithm == "SHA256" {
+    "<ChecksumSHA256>" + checksum + "</ChecksumSHA256>"
+  } else {
+    "<ChecksumCRC32>" + checksum + "</ChecksumCRC32>"
+  }
   send_xml(
     conn,
     200,
@@ -238,7 +271,9 @@ async fn copy_part(
     iso_time(file_modified(path)) +
     "</LastModified><ETag>\"" +
     etag +
-    "\"</ETag></CopyPartResult>",
+    "\"</ETag>" +
+    checksum_xml +
+    "</CopyPartResult>",
     config.cors_origin,
   )
 }

@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 import argparse
+import base64
 import contextlib
 import ctypes
 import datetime
@@ -190,7 +191,7 @@ def validate_acl_file(path):
 
 
 def validate_object_parts(path, etag, object_size):
-    require(path.stat().st_size <= 1048576, f"Object parts record exceeds 1 MiB: {path}")
+    require(path.stat().st_size <= 2097152, f"Object parts record exceeds 2 MiB: {path}")
     lines = path.read_text(encoding="utf-8").splitlines()
     require(lines and lines[0].startswith("etag=") and lines[0][5:] == etag,
             f"Object parts ETag mismatch: {path}")
@@ -200,14 +201,34 @@ def validate_object_parts(path, etag, object_size):
     require(count is None or count <= 10000, f"Invalid object parts ETag: {path}")
     parts = []
     previous = 0
+    checksum_algorithm = None
+    saw_plain = False
     for line in lines[1:]:
         fields = line.split(" ")
-        require(len(fields) == 3, f"Invalid object parts row: {path}")
-        number, part_etag, size = fields
+        require(len(fields) in (3, 5), f"Invalid object parts row: {path}")
+        number, part_etag, size = fields[:3]
         require(re.fullmatch(r"[1-9][0-9]{0,3}", number) and int(number) <= 10000
                 and int(number) > previous, f"Invalid object part number: {path}")
         require(re.fullmatch(r"[0-9a-f]{32}", part_etag), f"Invalid object part ETag: {path}")
         require(re.fullmatch(r"0|[1-9][0-9]*", size), f"Invalid object part size: {path}")
+        if len(fields) == 5:
+            algorithm, checksum = fields[3:]
+            require(algorithm in ("SHA256", "CRC32")
+                    and not saw_plain
+                    and (checksum_algorithm is None or checksum_algorithm == algorithm),
+                    f"Invalid object part checksum algorithm: {path}")
+            try:
+                decoded = base64.b64decode(checksum, validate=True)
+            except ValueError:
+                raise AdminError(f"Invalid object part checksum: {path}")
+            require(base64.b64encode(decoded).decode() == checksum
+                    and len(decoded) == (32 if algorithm == "SHA256" else 4),
+                    f"Invalid object part checksum: {path}")
+            checksum_algorithm = algorithm
+        else:
+            saw_plain = True
+            require(checksum_algorithm is None,
+                    f"Missing object part checksum: {path}")
         previous = int(number)
         parts.append((number, part_etag, int(size)))
     if count is not None:
@@ -502,8 +523,11 @@ def inspect_storage(root, entries):
                 require(record["kind"] == "directory", f"Expected an upload directory: {name}")
                 manifest = name + "/manifest"
                 require(manifest in entries and entries[manifest]["kind"] == "file", f"Missing upload manifest: {name}")
-                values = fields(root / manifest, ("key", "content-type", "initiated"))
+                values = fields(root / manifest, ("key", "content-type", "initiated"),
+                                optional=("checksum-algorithm",))
                 require(valid_key(values["key"]) and re.fullmatch(r"[0-9]+", values["initiated"]), f"Invalid upload manifest: {name}")
+                require(values.get("checksum-algorithm", "") in ("", "SHA256", "CRC32"),
+                        f"Invalid upload checksum algorithm: {name}")
                 uploads += 1
             else:
                 require(record["kind"] == "file", f"Expected an upload file: {name}")

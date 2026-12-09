@@ -1,4 +1,13 @@
 ///|
+#derive(Eq, Debug)
+struct CompletedPart {
+  number : Int32
+  etag : String
+  checksum_algorithm : String
+  checksum : String
+}
+
+///|
 fn xml_element(text : StringView, name : String) -> (String, String)? {
   let rest = match text.trim().strip_prefix("<" + name + ">") {
     Some(rest) => rest
@@ -11,7 +20,7 @@ fn xml_element(text : StringView, name : String) -> (String, String)? {
 }
 
 ///|
-fn parse_completed_parts(text : StringView) -> Array[(Int32, String)]? {
+fn parse_completed_parts(text : StringView) -> Array[CompletedPart]? {
   let mut source = text.trim().to_owned()
   if source.has_prefix("<?xml ") {
     source = match source.split_once("?>") {
@@ -32,7 +41,7 @@ fn parse_completed_parts(text : StringView) -> Array[(Int32, String)]? {
     return None
   }
   let mut remaining = contents
-  let parts : Array[(Int32, String)] = []
+  let parts : Array[CompletedPart] = []
   while !remaining.trim().is_empty() {
     let (part, rest) = match xml_element(remaining, "Part") {
       Some(pair) => pair
@@ -42,7 +51,10 @@ fn parse_completed_parts(text : StringView) -> Array[(Int32, String)]? {
     let mut fields = part
     let mut number : Int32? = None
     let mut etag : String? = None
-    for _ in 0..<2 {
+    let mut checksum_algorithm = ""
+    let mut checksum = ""
+    let mut has_checksum = false
+    while !fields.trim().is_empty() {
       if fields.trim().has_prefix("<PartNumber>") && number is None {
         let (value, rest) = match xml_element(fields, "PartNumber") {
           Some(pair) => pair
@@ -56,6 +68,24 @@ fn parse_completed_parts(text : StringView) -> Array[(Int32, String)]? {
           None => return None
         }
         etag = Some(value.trim().to_owned().replace_all(old="&quot;", new="\""))
+        fields = rest
+      } else if fields.trim().has_prefix("<ChecksumCRC32>") && !has_checksum {
+        let (value, rest) = match xml_element(fields, "ChecksumCRC32") {
+          Some(pair) => pair
+          None => return None
+        }
+        checksum_algorithm = "CRC32"
+        checksum = value.trim().to_owned()
+        has_checksum = true
+        fields = rest
+      } else if fields.trim().has_prefix("<ChecksumSHA256>") && !has_checksum {
+        let (value, rest) = match xml_element(fields, "ChecksumSHA256") {
+          Some(pair) => pair
+          None => return None
+        }
+        checksum_algorithm = "SHA256"
+        checksum = value.trim().to_owned()
+        has_checksum = true
         fields = rest
       } else {
         return None
@@ -84,7 +114,10 @@ fn parse_completed_parts(text : StringView) -> Array[(Int32, String)]? {
             return None
           }
         }
-        parts.push((number, unquoted))
+        if has_checksum && !valid_part_checksum(checksum_algorithm, checksum) {
+          return None
+        }
+        parts.push({ number, etag: unquoted, checksum_algorithm, checksum, })
       }
       _ => return None
     }

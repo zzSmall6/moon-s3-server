@@ -45,8 +45,9 @@ content. Checks and backups validate it against stored bytes. Legacy single-part
 content retains MD5 ETag checking; legacy multipart content without SHA-256
 produces an explicit warning. Backup archives also carry per-file SHA-256.
 Completed multipart objects and versions store bounded part sidecars. Checks
-validate their ETag, ordering, count and size; backups preserve them. Legacy
-multipart content without part metadata warns but remains readable.
+validate their ETag, ordering, count, size and optional CRC32/SHA256 checksums;
+backups preserve them. Legacy multipart content without part metadata warns but
+remains readable.
 Partially written upload artifacts are preserved and reported as warnings.
 
 Run `python3 scripts/admin.py scrub --root ./data` while stopped for a bounded-buffer

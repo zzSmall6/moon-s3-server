@@ -14,6 +14,9 @@ type AccessControl
 
 type AclGrant
 
+#derive(Eq, @debug.Debug)
+type CompletedPart
+
 type Config
 
 type CorsResponse
@@ -34,11 +37,15 @@ type MultipartUpload
 
 type ObjectHttpMetadata
 
+#derive(Eq, @debug.Debug)
 type ObjectPart
 
 type ObjectSnapshot
 
 type ObjectVersion
+
+#derive(Eq, @debug.Debug)
+type PartDigest
 
 #derive(Eq, @debug.Debug)
 type PublicReadPolicy
