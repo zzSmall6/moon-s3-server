@@ -4,11 +4,9 @@ The [P1 acceptance record](p1-acceptance.md) covers source `c01bb96`, including
 presigned DELETE, default SDK checksums, unsigned trailers and expanded external
 client evidence.
 
-The post-P1
-[signed streaming acceptance candidate](signed-streaming-acceptance.md) records
-the complete candidate run for signed chunks and trailers. It is not yet a
-clean-revision acceptance; promotion requires a committed revision and a
-detached-worktree rerun.
+The [signed streaming acceptance record](signed-streaming-acceptance.md) covers
+source `7b2eb97`, including SigV4-signed chunks, signed trailers and real
+`minio-go` verification.
 
 The [P0 acceptance record](p0-acceptance.md) covers source `584cea4`,
 including indexed inventory, content patrol and expanded client compatibility.

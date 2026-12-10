@@ -1,7 +1,7 @@
 {
-  "timestamp": "2026-12-10T06:51:55.952573+00:00",
-  "revision": "c01bb9690eac31ffd19c7584ad0c0f4150948761",
-  "tracked_changes": true,
+  "timestamp": "2026-12-10T07:02:52.021323+00:00",
+  "revision": "7b2eb9758d13bceecf55e91e330cec3fa007c3fc",
+  "tracked_changes": false,
   "versions": {
     "aws_cli": {
       "version": "2.22.35",
@@ -77,19 +77,19 @@
   "results": {
     "aws": {
       "status": "passed",
-      "seconds": 14.11
+      "seconds": 21.27
     },
     "mc": {
       "status": "passed",
-      "seconds": 4.48
+      "seconds": 6.53
     },
     "ceph": {
       "status": "passed",
-      "seconds": 52.52
+      "seconds": 33.97
     },
     "proxy": {
       "status": "passed",
-      "seconds": 1.35
+      "seconds": 1.34
     }
   }
 }

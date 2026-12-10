@@ -131,11 +131,9 @@ The [P1 acceptance record](p1-acceptance.md) verifies source `c01bb96` against
 the pinned clients, ten SDK suites and the local regression set. It also records
 the exact compatibility report and SDK log.
 
-The post-P1
-[signed streaming acceptance candidate](signed-streaming-acceptance.md) records
-the complete local, SDK and external-client run for signed chunks and trailers
-on top of `c01bb96`. It remains a candidate until the changes are committed and
-the same gates pass from a clean worktree at that commit.
+The post-P1 [signed streaming acceptance record](signed-streaming-acceptance.md)
+verifies source `7b2eb97` against the local, SDK and external-client gates,
+including a pinned real `minio-go` trailer round trip.
 
 The [P0 acceptance record](p0-acceptance.md) verifies the expanded 50-case Ceph
 selection and eight SDK suites on source `584cea4`, including V1 listing and

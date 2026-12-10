@@ -1,21 +1,20 @@
-# Signed streaming acceptance candidate: 2026-12-10
+# Signed streaming acceptance: 2026-12-10
 
-This record covers SigV4 signed AWS streaming chunks and trailers on top of
-source `c01bb9690eac31ffd19c7584ad0c0f4150948761`. It is a **candidate**, not a
-clean-revision acceptance: the tests ran from that base revision plus tracked
-working-tree changes. The tested runtime and regression diff SHA-256 is
-`fbbc4e0d50b080a7c9c34918ae4dee6eddb7fe482f2ee9ea58deeafb2a555b46`.
+Source `7b2eb9758d13bceecf55e91e330cec3fa007c3fc` completes the post-P1
+SigV4 signed AWS streaming work. All gates below ran from a clean detached
+worktree at that revision with compiler
+`moonc v0.10.19+bee578715 (2026-11-02)` on Linux x86-64.
 
 | Gate | Result | Evidence |
 | --- | --- | --- |
 | Native checks | Passed | `moon check --target native`; 57/57 unit tests |
-| Local regressions | Passed | Smoke plus 25 suites in the [local log](acceptance/local-signed-streaming-candidate.log) |
-| External clients | Passed | [Compatibility report](acceptance/compatibility-signed-streaming-candidate.json): AWS CLI 2.22.35, TLS and HTTP MinIO `mc`, 50/50 Ceph cases and Nginx TLS proxy |
-| Python SDK | Passed | Ten botocore/boto3 1.44.0 suites in the [SDK log](acceptance/sdk-signed-streaming-candidate.log) |
-| Real client trailer | Passed | [minio-go report](acceptance/signed-streaming-minio-go-candidate.json): commit `f79cdb3d`, Go 1.26.0, CRC32 and SHA-256, 160000-byte round trips |
+| Local regressions | Passed | Smoke plus 25 suites in the [local log](acceptance/local-7b2eb97.log) |
+| External clients | Passed | [Compatibility report](acceptance/compatibility-7b2eb97.json): AWS CLI 2.22.35, TLS and HTTP MinIO `mc`, 50/50 Ceph cases and Nginx TLS proxy |
+| Python SDK | Passed | Ten botocore/boto3 1.44.0 suites in the [SDK log](acceptance/sdk-7b2eb97.log) |
+| Real client trailer | Passed | [minio-go report](acceptance/signed-streaming-minio-go-7b2eb97.json): commit `f79cdb3d`, Go 1.26.0, CRC32 and SHA-256, 160000-byte round trips |
 
-The 128 MiB local streaming fixture completed in 20.958 s with peak server RSS
-of 8,052,736 bytes, a 16,384-byte buffered window, 128 MiB bounded disk staging
+The 128 MiB local streaming fixture completed in 34.935 s with peak server RSS
+of 8,355,840 bytes, a 16,384-byte buffered window, 128 MiB bounded disk staging
 and two concurrent uploads. This is a fixture observation, not a sustained-load
 guarantee.
 
@@ -24,12 +23,13 @@ The real-client gate is reproducible with
 The harness pins `github.com/minio/minio-go/v7`
 `v7.4.2-0.20261209035508-f79cdb3dde98` and records the module checksum.
 
-## Protocol checks
+## Delivered behavior
 
-- Signed chunks validate each payload digest and the final zero-length chunk
-  against the seed-to-final signature chain.
-- Signed trailers validate `x-amz-trailer-signature` over the exact received
-  trailer text. Multiple declared CRC32/SHA-256 trailers are accepted.
+- `STREAMING-AWS4-HMAC-SHA256-PAYLOAD` validates each payload digest and the
+  final zero-length chunk against the seed-to-final signature chain.
+- `STREAMING-AWS4-HMAC-SHA256-PAYLOAD-TRAILER` validates
+  `x-amz-trailer-signature` over the exact received trailer text. Multiple
+  declared CRC32/SHA-256 trailers are accepted.
 - Missing or duplicate declared trailers, undeclared trailer names, oversized
   trailers, malformed signature lines, extra bytes after the final trailer and
   a missing final CRLF are rejected.
@@ -39,9 +39,4 @@ The harness pins `github.com/minio/minio-go/v7`
   is removed from stored `Content-Encoding`; decoded length is checked in every
   streaming mode.
 
-## Promotion
-
-Commit the candidate, rerun this gate set from a clean detached worktree at the
-new revision, and archive revision-named reports. The P1 record remains scoped to
-`c01bb96`; signed streaming is a post-P1 change. Do not publish this candidate as
-a delivery acceptance record.
+The P1 record remains scoped to `c01bb96`; signed streaming is a post-P1 change.
