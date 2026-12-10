@@ -11,7 +11,7 @@ MoonBit module name remains `Zz04321/moon-s3-server` to preserve imports.
   regression suites and the extracted release bundle. Reports and the test
   bundle are retained as Actions artifacts for 14 days.
 - **External compatibility** runs manually. It installs locked clients,
-  runs AWS CLI, TLS `mc`, the 50 selected unmodified Ceph cases and proxy
+  runs AWS CLI, TLS/HTTP `mc`, the 50 selected unmodified Ceph cases and proxy
   limits, then all ten SDK suites. Logs/JSON results are retained for 30 days.
 - **Release bundle** runs manually. It validates local regressions, packages
   and exercises the native release binary, and checks Docker deployment.

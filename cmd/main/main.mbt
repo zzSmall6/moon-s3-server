@@ -300,12 +300,15 @@ fn authorize(
         "" => actual_hash
         value => value
       }
-      if payload_hash == "STREAMING-UNSIGNED-PAYLOAD-TRAILER" &&
-        !aws_chunked_headers_present(request) {
+      let streaming_payload = payload_hash ==
+        "STREAMING-UNSIGNED-PAYLOAD-TRAILER" ||
+        payload_hash == "STREAMING-AWS4-HMAC-SHA256-PAYLOAD" ||
+        payload_hash == "STREAMING-AWS4-HMAC-SHA256-PAYLOAD-TRAILER"
+      if streaming_payload && !aws_chunked_headers_present(request) {
         return false
       }
       if payload_hash != "UNSIGNED-PAYLOAD" &&
-        payload_hash != "STREAMING-UNSIGNED-PAYLOAD-TRAILER" &&
+        !streaming_payload &&
         payload_hash != actual_hash {
         return false
       }

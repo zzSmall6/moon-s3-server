@@ -1,0 +1,151 @@
+==> Compiler version
+v0.10.19+bee578715 (2026-11-02)
+==> Building native server
+Finished. moon: no work to do
+Artifacts:
+  Zz04321/moon-s3-server/cmd/main  native  /home/zz/project/moon-s3-server/_build/native/debug/build/cmd/main/main.exe
+==> Starting server on 127.0.0.1:19000
+==> Creating bucket
+==> Uploading and downloading object
+==> Listing objects
+==> Deleting object and bucket
+Smoke test passed.
+Running auth
+Finished. moon: no work to do
+Artifacts:
+  Zz04321/moon-s3-server/cmd/main  native  /home/zz/project/moon-s3-server/_build/native/debug/build/cmd/main/main.exe
+Auth regression passed: signed requests, payload integrity and tampering rejection.
+Startup regression passed: incomplete credentials and invalid listen addresses fail fast.
+Running credentials
+Finished. moon: no work to do
+Artifacts:
+  Zz04321/moon-s3-server/cmd/main  native  /home/zz/project/moon-s3-server/_build/native/debug/build/cmd/main/main.exe
+Multi-key acceptance passed: shared operations, signature isolation, presign revocation, public-read boundaries, restart rotation, all-disabled protection, env overrides and invalid configuration refusal.
+Running permissions
+Finished. moon: no work to do
+Artifacts:
+  Zz04321/moon-s3-server/cmd/main  native  /home/zz/project/moon-s3-server/_build/native/debug/build/cmd/main/main.exe
+Bucket permissions passed: exact grants, read-only/write boundaries, management denial, both copy endpoints, multipart lifecycle, presign/public-read isolation, restart revocation and invalid grants.
+Running quota
+Finished. moon: no work to do
+Artifacts:
+  Zz04321/moon-s3-server/cmd/main  native  /home/zz/project/moon-s3-server/_build/native/debug/build/cmd/main/main.exe
+Bucket quota passed: overwrite/copy, concurrent admission, part replacement/completion, versions/markers, suspension, reduced limits, metrics, restart/restore and invalid settings.
+Running list
+Finished. moon: no work to do
+Artifacts:
+  Zz04321/moon-s3-server/cmd/main  native  /home/zz/project/moon-s3-server/_build/native/debug/build/cmd/main/main.exe
+List regression passed: pagination, directories, URL encoding and distinct CR/LF keys with list-to-GET identity checks.
+Running object
+Finished. moon: no work to do
+Artifacts:
+  Zz04321/moon-s3-server/cmd/main  native  /home/zz/project/moon-s3-server/_build/native/debug/build/cmd/main/main.exe
+Object regression passed: ranges, ETag/date conditions, persisted times, restart and legacy buckets.
+Running metadata
+Finished. moon: no work to do
+Artifacts:
+  Zz04321/moon-s3-server/cmd/main  native  /home/zz/project/moon-s3-server/_build/native/debug/build/cmd/main/main.exe
+User metadata passed: PUT/GET/HEAD/Range, copy/replace/clear, legacy and historical versions, multipart resume, presign, limits, backup/restore and corrupt-record refusal.
+Running tags
+Finished. moon: no work to do
+Artifacts:
+  Zz04321/moon-s3-server/cmd/main  native  /home/zz/project/moon-s3-server/_build/native/debug/build/cmd/main/main.exe
+Tags passed: header/XML limits, version isolation, copy/replace, multipart restart, journal replay, unchanged payload/quota, scoped permissions and backup/restore.
+Running controls
+Finished. moon: no work to do
+Artifacts:
+  Zz04321/moon-s3-server/cmd/main  native  /home/zz/project/moon-s3-server/_build/native/debug/build/cmd/main/main.exe
+Controls passed: ACLs, public reads, tags, HTTP metadata, response overrides, checksums, attributes and policy status.
+Running presigned
+Finished. moon: no work to do
+Artifacts:
+  Zz04321/moon-s3-server/cmd/main  native  /home/zz/project/moon-s3-server/_build/native/debug/build/cmd/main/main.exe
+Presigned regression passed: GET/HEAD/PUT/DELETE, expiry, tampering, CORS, signed headers and CLI.
+Running multipart
+Finished. moon: no work to do
+Artifacts:
+  Zz04321/moon-s3-server/cmd/main  native  /home/zz/project/moon-s3-server/_build/native/debug/build/cmd/main/main.exe
+Multipart HTTP regression passed: lifecycle, recovery, ETags, paging, concurrency, abort and expiry.
+Running storage
+Finished. moon: no work to do
+Artifacts:
+  Zz04321/moon-s3-server/cmd/main  native  /home/zz/project/moon-s3-server/_build/native/debug/build/cmd/main/main.exe
+Storage regression passed: journal replay, interrupted PUT, multipart cleanup, deletion, snapshots, disk errors and process lock.
+Running copy
+Finished. moon: no work to do
+Artifacts:
+  Zz04321/moon-s3-server/cmd/main  native  /home/zz/project/moon-s3-server/_build/native/debug/build/cmd/main/main.exe
+Copy HTTP regression passed: encoding, metadata, conditions, signatures, disk failure, concurrency and restart.
+Running p0
+Finished. moon: no work to do
+Artifacts:
+  Zz04321/moon-s3-server/cmd/main  native  /home/zz/project/moon-s3-server/_build/native/debug/build/cmd/main/main.exe
+P0 passed: ranged/versioned part copy, preserved rejected parts, quota admission, V1/cursor listing, SQLite plans/totals, kill/rebuild and multipart/history corruption detection.
+Running admin
+Finished. moon: no work to do
+Artifacts:
+  Zz04321/moon-s3-server/cmd/main  native  /home/zz/project/moon-s3-server/_build/native/debug/build/cmd/main/main.exe
+Admin regression passed: locked snapshots, SHA-256 restore, metadata/timestamps, multipart resume, corruption and unsafe archive rejection.
+Running cors
+Finished. moon: no work to do
+Artifacts:
+  Zz04321/moon-s3-server/cmd/main  native  /home/zz/project/moon-s3-server/_build/native/debug/build/cmd/main/main.exe
+CORS HTTP regression passed: authenticated CRUD, matching, preflight, errors, persistence, concurrency and backup/restore.
+Running version
+Finished. moon: no work to do
+Artifacts:
+  Zz04321/moon-s3-server/cmd/main  native  /home/zz/project/moon-s3-server/_build/native/debug/build/cmd/main/main.exe
+Version HTTP regression passed: enable/suspend, null versions, historical reads, markers, copying, paging, concurrency, restart and backups.
+Version recovery passed: staged/published journals, upload cleanup, repeated deletion, orphan cleanup, null replacement, empty content and corrupt-record refusal.
+Running policy
+Finished. moon: no work to do
+Artifacts:
+  Zz04321/moon-s3-server/cmd/main  native  /home/zz/project/moon-s3-server/_build/native/debug/build/cmd/main/main.exe
+Policy HTTP regression passed: private/public reads, history grants, signature rejection, management isolation, atomic switching, restart and backup/restore.
+Policy safety regression passed: corrupt policy refusal and explicit no-credential development mode.
+Running event
+Finished. moon: no work to do
+Artifacts:
+  Zz04321/moon-s3-server/cmd/main  native  /home/zz/project/moon-s3-server/_build/native/debug/build/cmd/main/main.exe
+Event HTTP regression passed: put/copy/multipart/deletes, versions, HMAC, retries, redirects, disabled mode and queued backup/restore.
+Event recovery regression passed: process kill, staged/queued journals, committed pending release, orphan cleanup and corrupt-event refusal.
+Event configuration regression passed: invalid endpoints, secrets and timeouts fail fast.
+Running cli
+Finished. moon: no work to do
+Artifacts:
+  Zz04321/moon-s3-server/cmd/main  native  /home/zz/project/moon-s3-server/_build/native/debug/build/cmd/main/main.exe
+CLI regression passed: signed CRUD, Unicode keys, automatic pagination, versions, permissions, CORS, links, multipart SHA-256 and cleanup, diagnostics and offline restore.
+CLI download safety passed: truncated responses never publish partial content.
+Running console
+Finished. moon: no work to do
+Artifacts:
+  Zz04321/moon-s3-server/cmd/main  native  /home/zz/project/moon-s3-server/_build/native/debug/build/cmd/main/main.exe
+Console API regression passed: session/CSRF/Host boundaries, operation allowlist, CRUD, versions, public policies, CORS, links, pagination, uploads and logout.
+Console session regression passed: HTTPS cookie attributes and absolute session expiry.
+Running operations
+Finished. moon: no work to do
+Artifacts:
+  Zz04321/moon-s3-server/cmd/main  native  /home/zz/project/moon-s3-server/_build/native/debug/build/cmd/main/main.exe
+Operations regression passed: config overrides, authenticated metrics, JSON logs, signal drain, deadline and restart.
+Running safety
+Finished. moon: no work to do
+Artifacts:
+  Zz04321/moon-s3-server/cmd/main  native  /home/zz/project/moon-s3-server/_build/native/debug/build/cmd/main/main.exe
+Storage safety passed: unsafe API rejection, MD5, atomic conditions, UTF-8, 1024-byte keys, versions, copy, multipart, restart and verified backups.
+Resource safety passed: fixed/chunked body limits, aggregate buffering, timeout cleanup and connection capacity.
+Running delete
+Finished. moon: no work to do
+Artifacts:
+  Zz04321/moon-s3-server/cmd/main  native  /home/zz/project/moon-s3-server/_build/native/debug/build/cmd/main/main.exe
+batch deletion regression: passed
+Running streaming
+Finished. moon: no work to do
+Artifacts:
+  Zz04321/moon-s3-server/cmd/main  native  /home/zz/project/moon-s3-server/_build/native/debug/build/cmd/main/main.exe
+Streaming safety passed: checksums, disconnect/timeout cleanup, quotas, chunked transfer, part preservation, conditions and crash recovery.
+{"bytes": 134217728, "seconds": 20.958, "baseline_rss_bytes": 7876608, "peak_rss_bytes": 8052736, "peak_buffered_bytes": 16384, "peak_staged_bytes": 134217728, "concurrent_uploads": 2, "sha256": "a626d17da2e502f5b4b8e3ebd23f0bf9daef6255688d8e0bb482b3ae3794a682"}
+Running disk
+Finished. moon: no work to do
+Artifacts:
+  Zz04321/moon-s3-server/cmd/main  native  /home/zz/project/moon-s3-server/_build/native/debug/build/cmd/main/main.exe
+Disk reserve regression passed: real capacity, preflight and midstream refusal, chunked bodies, probe failure, old object/part preservation, cleanup, metrics and recovery.

@@ -149,8 +149,10 @@ and UTF-8.
 Request CRC32 uses the Base64 big-endian digest and is verified when present,
 including SDK-generated checksums on CORS and policy requests. For body-bearing
 requests, a CRC32 or SHA-256 algorithm declaration requires its matching digest.
-CRC32 and SHA-256 trailers are accepted for unsigned `aws-chunked` uploads;
-signed chunks and signed trailers remain unsupported.
+CRC32 and SHA-256 trailers are accepted for unsigned and SigV4-signed
+`aws-chunked` uploads. Signed chunks are verified through the seed-to-final
+signature chain; signed trailers additionally verify `x-amz-trailer-signature`
+over the received trailer text. Decoded lengths are checked in every mode.
 Read requests may ask for `ChecksumMode=ENABLED`; the stored full-object
 SHA-256 is returned as `x-amz-checksum-sha256` on full GET/HEAD responses
 when available and omitted from partial responses.
@@ -296,8 +298,10 @@ if needed, including multipart part sizes. Object/part payloads stream to
 bounded disk staging; control bodies still use bounded memory. Proxy timeouts measure inactivity; server deadlines
 still bound each header read and request handler.
 
-`mc cp` over HTTP uses AWS streaming signatures, which are unsupported. Use
-this TLS proxy and ordinary file uploads with `--disable-multipart`; see the
+`mc cp` over HTTP uses SigV4 signed streaming, which the server verifies.
+HTTPS through this proxy remains the recommended transport; the acceptance
+suite covers both plain HTTP signed streaming and TLS with ordinary file
+uploads using `--disable-multipart`. See the
 [tested client workflows](compatibility.md). The regression generates a
 temporary self-signed certificate and uses `mc --insecure` only for that local
 test. Deployments should use trusted certificates and normal verification.

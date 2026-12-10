@@ -11,9 +11,17 @@
 - Checksum-mode responses include the stored full-object SHA-256 only on full
   GET/HEAD responses; partial responses omit it so SDK response validation does
   not compare a whole-object digest with range bytes.
-- `STREAMING-UNSIGNED-PAYLOAD-TRAILER` is supported. Signed AWS chunks,
-  signed trailers, and checksum algorithms other than CRC32/SHA-256 remain
-  outside the compatibility boundary.
+- `STREAMING-UNSIGNED-PAYLOAD-TRAILER` is supported.
+
+## Signed AWS streaming
+
+- `STREAMING-AWS4-HMAC-SHA256-PAYLOAD` signed chunks are verified through the
+  seed-to-final signature chain, enabling MinIO `mc` uploads over plain HTTP.
+- `STREAMING-AWS4-HMAC-SHA256-PAYLOAD-TRAILER` verifies both the chunk chain
+  and `x-amz-trailer-signature`. Pinned `mc cp --checksum CRC32|SHA256` over
+  plain HTTP and a real `minio-go` round trip exercise signed trailers. TLS
+  checksum uploads remain covered by the same `mc` suite. Checksum algorithms
+  other than CRC32/SHA-256 remain outside the compatibility boundary.
 
 ## Multipart part checksums
 

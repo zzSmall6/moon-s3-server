@@ -70,6 +70,108 @@ fn parse_aws_chunk_size(value : StringView) -> Int64? {
 }
 
 ///|
+fn valid_chunk_signature(value : StringView) -> Bool {
+  let bytes = @utf8.encode(value.to_owned())
+  bytes.length() == 64 &&
+  bytes
+  .iter()
+  .all(byte => {
+    (byte >= b'0' && byte <= b'9') ||
+    (byte >= b'a' && byte <= b'f') ||
+    (byte >= b'A' && byte <= b'F')
+  })
+}
+
+///|
+fn parse_signed_aws_chunk_line(line : StringView) -> (String, String)? {
+  let (size, extension) = match line.split_once(";") {
+    Some(pair) => pair
+    None => return None
+  }
+  let extension = extension.trim()
+  if extension.contains(";") || !extension.has_prefix("chunk-signature=") {
+    return None
+  }
+  let signature = extension[16:].trim()
+  if !valid_chunk_signature(signature) {
+    return None
+  }
+  Some((size.trim().to_owned(), signature.to_owned()))
+}
+
+///|
+fn parse_aws_trailer_signature_line(line : StringView) -> String? {
+  let (name, value) = match line.split_once(":") {
+    Some(pair) => pair
+    None => return None
+  }
+  if name.trim().to_lower() != "x-amz-trailer-signature" ||
+    !valid_chunk_signature(value.trim()) {
+    return None
+  }
+  Some(value.trim().to_owned())
+}
+
+///|
+fn chunk_signature_equal(left : StringView, right : StringView) -> Bool {
+  if left.length() != right.length() {
+    return false
+  }
+  let mut difference = 0
+  for index in 0..<left.length() {
+    difference = difference | (left[index].to_int() ^ right[index].to_int())
+  }
+  difference == 0
+}
+
+///|
+fn streaming_chunk_signature(
+  key : FixedArray[Byte],
+  amz_date : String,
+  scope : String,
+  previous : String,
+  chunk_sha256 : String,
+) -> String {
+  let empty_sha256 = @core.sha256_hex(@utf8.encode("").clamped_view())
+  let string_to_sign = "AWS4-HMAC-SHA256-PAYLOAD\n" +
+    amz_date +
+    "\n" +
+    scope +
+    "\n" +
+    previous +
+    "\n" +
+    empty_sha256 +
+    "\n" +
+    chunk_sha256
+  @core.hmac_sha256_hex(
+    Bytes::from_array(key[:]).clamped_view(),
+    @utf8.encode(string_to_sign).clamped_view(),
+  )
+}
+
+///|
+fn streaming_trailer_signature(
+  key : FixedArray[Byte],
+  amz_date : String,
+  scope : String,
+  previous : String,
+  trailer_sha256 : String,
+) -> String {
+  let string_to_sign = "AWS4-HMAC-SHA256-TRAILER\n" +
+    amz_date +
+    "\n" +
+    scope +
+    "\n" +
+    previous +
+    "\n" +
+    trailer_sha256
+  @core.hmac_sha256_hex(
+    Bytes::from_array(key[:]).clamped_view(),
+    @utf8.encode(string_to_sign).clamped_view(),
+  )
+}
+
+///|
 fn crc32_update(checksum : UInt32, body : Bytes) -> UInt32 {
   let mut checksum = checksum
   for byte in body {
@@ -149,6 +251,62 @@ async fn RequestBody::receive(
     ) ||
     header(request.headers, "x-amz-sdk-checksum-algorithm") == "CRC32" ||
     declared_trailer_names(request).contains("x-amz-checksum-crc32")
+  let signed_chunks = signed_aws_chunked_upload(request)
+  let signed_trailer = signed_aws_chunked_trailer(request)
+  let mut chunk_signing_key : FixedArray[Byte] = []
+  let mut chunk_scope = ""
+  let mut chunk_amz_date = ""
+  let mut previous_chunk_signature = ""
+  if signed_chunks {
+    match config.credentials {
+      None => ()
+      Some(credentials) => {
+        let auth = match
+          @core.parse_authorization(header(request.headers, "authorization")) {
+          Some(auth) => auth
+          None => {
+            conn.trace.close_after = true
+            send_error(
+              conn,
+              403,
+              "SignatureDoesNotMatch",
+              "Signed aws-chunked uploads require a SigV4 authorization header.",
+              config.cors_origin,
+            )
+            return false
+          }
+        }
+        let secret = match credentials.get(auth.access_key) {
+          Some(credential) => credential.secret
+          None => {
+            conn.trace.close_after = true
+            send_error(
+              conn,
+              403,
+              "SignatureDoesNotMatch",
+              "Signed aws-chunked uploads require a valid access key.",
+              config.cors_origin,
+            )
+            return false
+          }
+        }
+        chunk_signing_key = @core.signing_key(
+          secret,
+          auth.date,
+          auth.region,
+          auth.service,
+        )
+        chunk_scope = auth.date +
+          "/" +
+          auth.region +
+          "/" +
+          auth.service +
+          "/aws4_request"
+        chunk_amz_date = header(request.headers, "x-amz-date")
+        previous_chunk_signature = auth.signature
+      }
+    }
+  }
   let mut crc32 = 0xffffffffU
   let buffer = Buffer()
   let mut size = 0
@@ -168,18 +326,47 @@ async fn RequestBody::receive(
           return false
         }
       }
-      if line.length() > 1024 || line.contains(";") {
+      if line.length() > 1024 {
         conn.trace.close_after = true
         send_error(
           conn,
           400,
           "InvalidRequest",
-          "Signed aws-chunked framing is not supported.",
+          "The aws-chunked frame is too large.",
           config.cors_origin,
         )
         return false
       }
-      let chunk_size = match parse_aws_chunk_size(line.trim()) {
+      let (size_text, chunk_signature) = if signed_chunks {
+        match parse_signed_aws_chunk_line(line) {
+          Some(pair) => pair
+          None => {
+            conn.trace.close_after = true
+            send_error(
+              conn,
+              400,
+              "InvalidRequest",
+              "The signed aws-chunked frame signature is invalid.",
+              config.cors_origin,
+            )
+            return false
+          }
+        }
+      } else {
+        if line.contains(";") {
+          conn.trace.close_after = true
+          send_error(
+            conn,
+            400,
+            "InvalidRequest",
+            "The unsigned aws-chunked frame has an unexpected extension.",
+            config.cors_origin,
+          )
+          return false
+        }
+        (line.trim().to_owned(), "")
+      }
+      let chunk_size = match parse_aws_chunk_size(size_text) {
         Some(size) => size
         None => {
           conn.trace.close_after = true
@@ -194,9 +381,118 @@ async fn RequestBody::receive(
         }
       }
       if chunk_size == 0L {
-        let mut trailer_bytes = 0
-        for ;; {
-          let trailer = match body.read_until("\r\n") {
+        if signed_chunks {
+          let empty_sha256 = @core.sha256_hex(@utf8.encode("").clamped_view())
+          if chunk_signing_key.length() > 0 {
+            let expected = streaming_chunk_signature(
+              chunk_signing_key, chunk_amz_date, chunk_scope, previous_chunk_signature,
+              empty_sha256,
+            )
+            if !chunk_signature_equal(expected, chunk_signature) {
+              conn.trace.close_after = true
+              send_error(
+                conn,
+                403,
+                "SignatureDoesNotMatch",
+                "The final aws-chunked chunk signature does not match.",
+                config.cors_origin,
+              )
+              return false
+            }
+            previous_chunk_signature = expected
+          } else {
+            previous_chunk_signature = chunk_signature
+          }
+        }
+        if signed_trailer {
+          let trailer_text = Buffer()
+          let mut trailer_bytes = 0
+          let mut trailer_count = 0
+          let declared = declared_trailer_names(request)
+          for ;; {
+            let trailer = match body.read_until("\n") {
+              Some(line) => line
+              None => {
+                conn.trace.close_after = true
+                send_error(
+                  conn,
+                  400,
+                  "InvalidRequest",
+                  "The signed aws-chunked trailer is incomplete.",
+                  config.cors_origin,
+                )
+                return false
+              }
+            }
+            if trailer == "\r" {
+              break
+            }
+            trailer_bytes += trailer.length() + 1
+            if trailer.length() > 8192 ||
+              trailer.contains("\r") ||
+              trailer_bytes > 16384 {
+              conn.trace.close_after = true
+              send_error(
+                conn,
+                400,
+                "InvalidRequest",
+                "The signed aws-chunked trailer is invalid or too large.",
+                config.cors_origin,
+              )
+              return false
+            }
+            let (name, value) = match trailer.split_once(":") {
+              Some(pair) => pair
+              None => {
+                conn.trace.close_after = true
+                send_error(
+                  conn,
+                  400,
+                  "InvalidRequest",
+                  "The signed aws-chunked trailer has no name separator.",
+                  config.cors_origin,
+                )
+                return false
+              }
+            }
+            let name = name.trim().to_lower().to_owned()
+            if name.is_empty() ||
+              name
+              .to_array()
+              .any(character => {
+                character.to_int() <= 32 ||
+                character.to_int() >= 127 ||
+                character == ':'
+              }) ||
+              !declared.contains(name) {
+              conn.trace.close_after = true
+              send_error(
+                conn,
+                400,
+                "InvalidRequest",
+                "The signed aws-chunked trailer name is invalid or undeclared.",
+                config.cors_origin,
+              )
+              return false
+            }
+            let key = @http.CaseInsensitiveString(name)
+            if self.trailers.contains(key) {
+              conn.trace.close_after = true
+              send_error(
+                conn,
+                400,
+                "InvalidRequest",
+                "The signed aws-chunked trailer is duplicated.",
+                config.cors_origin,
+              )
+              return false
+            }
+            self.trailers[key] = value.trim().to_owned()
+            trailer_text.write_string_utf8(trailer)
+            trailer_text.write_string_utf8("\n")
+            trailer_count += 1
+          }
+          let signature_line = match body.read_until("\r\n") {
             Some(line) => line
             None => {
               conn.trace.close_after = true
@@ -204,65 +500,155 @@ async fn RequestBody::receive(
                 conn,
                 400,
                 "InvalidRequest",
-                "The aws-chunked trailer is incomplete.",
+                "The signed aws-chunked trailer signature is missing.",
                 config.cors_origin,
               )
               return false
             }
           }
-          if trailer.length() == 0 {
-            break
-          }
-          trailer_bytes += trailer.length()
-          if trailer_bytes > 16384 || trailer.length() > 8192 {
-            conn.trace.close_after = true
-            send_error(
-              conn,
-              400,
-              "InvalidRequest",
-              "The aws-chunked trailer is too large.",
-              config.cors_origin,
-            )
-            return false
-          }
-          let (name, value) = match trailer.split_once(":") {
-            Some(pair) => pair
+          let trailer_signature = parse_aws_trailer_signature_line(
+            signature_line,
+          )
+          let trailer_signature = match trailer_signature {
+            Some(signature) => signature
             None => {
               conn.trace.close_after = true
               send_error(
                 conn,
                 400,
                 "InvalidRequest",
-                "The aws-chunked trailer has no name separator.",
+                "The signed aws-chunked trailer signature is invalid.",
                 config.cors_origin,
               )
               return false
             }
           }
-          let name = name.trim().to_lower().to_owned()
-          if name.is_empty() ||
-            name
-            .to_array()
-            .any(character => {
-              character.to_int() <= 32 ||
-              character.to_int() >= 127 ||
-              character == ':'
-            }) {
+          let ending = body.read_exactly(2) catch {
+            _ => {
+              conn.trace.close_after = true
+              send_error(
+                conn,
+                400,
+                "InvalidRequest",
+                "The signed aws-chunked trailer terminator is missing.",
+                config.cors_origin,
+              )
+              return false
+            }
+          }
+          if trailer_count == 0 || ending != b"\r\n" {
             conn.trace.close_after = true
             send_error(
               conn,
               400,
               "InvalidRequest",
-              "The aws-chunked trailer name is invalid.",
+              "The signed aws-chunked trailer terminator is invalid.",
               config.cors_origin,
             )
             return false
           }
-          let key = @http.CaseInsensitiveString(name)
-          let value = value.trim().to_owned()
-          self.trailers[key] = match self.trailers.get(key) {
-            Some(existing) => existing + "," + value
-            None => value
+          if chunk_signing_key.length() > 0 {
+            let trailer_digest = @core.sha256_hex(
+              trailer_text.to_bytes().clamped_view(),
+            )
+            let expected = streaming_trailer_signature(
+              chunk_signing_key, chunk_amz_date, chunk_scope, previous_chunk_signature,
+              trailer_digest,
+            )
+            if !chunk_signature_equal(expected, trailer_signature) {
+              conn.trace.close_after = true
+              send_error(
+                conn,
+                403,
+                "SignatureDoesNotMatch",
+                "The aws-chunked trailer signature does not match.",
+                config.cors_origin,
+              )
+              return false
+            }
+          }
+        } else {
+          let mut trailer_bytes = 0
+          for ;; {
+            let trailer = match body.read_until("\r\n") {
+              Some(line) => line
+              None => {
+                conn.trace.close_after = true
+                send_error(
+                  conn,
+                  400,
+                  "InvalidRequest",
+                  "The aws-chunked trailer is incomplete.",
+                  config.cors_origin,
+                )
+                return false
+              }
+            }
+            if trailer.length() == 0 {
+              break
+            }
+            if signed_chunks {
+              conn.trace.close_after = true
+              send_error(
+                conn,
+                400,
+                "InvalidRequest",
+                "Signed aws-chunked payloads do not support trailers.",
+                config.cors_origin,
+              )
+              return false
+            }
+            trailer_bytes += trailer.length()
+            if trailer_bytes > 16384 || trailer.length() > 8192 {
+              conn.trace.close_after = true
+              send_error(
+                conn,
+                400,
+                "InvalidRequest",
+                "The aws-chunked trailer is too large.",
+                config.cors_origin,
+              )
+              return false
+            }
+            let (name, value) = match trailer.split_once(":") {
+              Some(pair) => pair
+              None => {
+                conn.trace.close_after = true
+                send_error(
+                  conn,
+                  400,
+                  "InvalidRequest",
+                  "The aws-chunked trailer has no name separator.",
+                  config.cors_origin,
+                )
+                return false
+              }
+            }
+            let name = name.trim().to_lower().to_owned()
+            if name.is_empty() ||
+              name
+              .to_array()
+              .any(character => {
+                character.to_int() <= 32 ||
+                character.to_int() >= 127 ||
+                character == ':'
+              }) {
+              conn.trace.close_after = true
+              send_error(
+                conn,
+                400,
+                "InvalidRequest",
+                "The aws-chunked trailer name is invalid.",
+                config.cors_origin,
+              )
+              return false
+            }
+            let key = @http.CaseInsensitiveString(name)
+            let value = value.trim().to_owned()
+            self.trailers[key] = match self.trailers.get(key) {
+              Some(existing) => existing + "," + value
+              None => value
+            }
           }
         }
         break
@@ -279,6 +665,7 @@ async fn RequestBody::receive(
         return false
       }
       let mut remaining = chunk_size.to_int()
+      let chunk_sha256 = @crypto.SHA256::new()
       while remaining > 0 {
         let length = if remaining > (if window > 0 { window } else { 16384 }) {
           if window > 0 {
@@ -333,6 +720,7 @@ async fn RequestBody::receive(
         remaining -= chunk.length()
         md5.update(chunk)
         sha256.update(chunk)
+        chunk_sha256.update(chunk)
         if checksum_requested {
           crc32 = crc32_update(crc32, chunk)
         }
@@ -354,6 +742,31 @@ async fn RequestBody::receive(
             config.runtime.buffered_bytes += chunk.length()
             buffer.write_bytesview(chunk.clamped_view())
           }
+        }
+      }
+      if signed_chunks {
+        if chunk_signing_key.length() > 0 {
+          let chunk_digest = @crypto.bytes_to_hex_string(
+            chunk_sha256.finalize(),
+          )
+          let expected = streaming_chunk_signature(
+            chunk_signing_key, chunk_amz_date, chunk_scope, previous_chunk_signature,
+            chunk_digest,
+          )
+          if !chunk_signature_equal(expected, chunk_signature) {
+            conn.trace.close_after = true
+            send_error(
+              conn,
+              403,
+              "SignatureDoesNotMatch",
+              "The aws-chunked chunk signature does not match.",
+              config.cors_origin,
+            )
+            return false
+          }
+          previous_chunk_signature = expected
+        } else {
+          previous_chunk_signature = chunk_signature
         }
       }
       let ending = body.read_exactly(2) catch {
@@ -391,6 +804,17 @@ async fn RequestBody::receive(
         400,
         "InvalidRequest",
         "The decoded aws-chunked length does not match x-amz-decoded-content-length.",
+        config.cors_origin,
+      )
+      return false
+    }
+    if body.read_some(max_len=1) is Some(_) {
+      conn.trace.close_after = true
+      send_error(
+        conn,
+        400,
+        "InvalidRequest",
+        "The aws-chunked body has data after its final trailer.",
         config.cors_origin,
       )
       return false

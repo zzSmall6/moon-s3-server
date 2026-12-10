@@ -3,6 +3,7 @@ import argparse
 import base64
 import concurrent.futures
 import hashlib
+import hmac
 import http.client
 import json
 import pathlib
@@ -61,6 +62,90 @@ def aws_chunked_headers(path, port, body, extra=None):
         "x-amz-sdk-checksum-algorithm": "CRC32",
         **(extra or {}),
     }, ACCESS_KEY, SECRET_KEY, "us-east-1")
+
+
+def signed_chunk_headers(path, port, body, extra=None):
+    decoded_length = str(len(body))
+    if extra and "x-amz-decoded-content-length" in extra:
+        decoded_length = extra["x-amz-decoded-content-length"]
+    return signing_headers("PUT", path, f"127.0.0.1:{port}", "STREAMING-AWS4-HMAC-SHA256-PAYLOAD", {
+        "Content-Encoding": "aws-chunked",
+        "x-amz-decoded-content-length": decoded_length,
+        **(extra or {}),
+    }, ACCESS_KEY, SECRET_KEY, "us-east-1")
+
+
+def signed_trailer_headers(path, port, body, trailer, algorithm, extra=None,
+                           include_content_encoding=True):
+    decoded_length = str(len(body))
+    if extra and "x-amz-decoded-content-length" in extra:
+        decoded_length = extra["x-amz-decoded-content-length"]
+    outgoing = {
+        "x-amz-decoded-content-length": decoded_length,
+        "x-amz-trailer": trailer,
+        "x-amz-sdk-checksum-algorithm": algorithm,
+        **(extra or {}),
+    }
+    if include_content_encoding:
+        outgoing["Content-Encoding"] = "aws-chunked"
+    return signing_headers("PUT", path, f"127.0.0.1:{port}", "STREAMING-AWS4-HMAC-SHA256-PAYLOAD-TRAILER", outgoing,
+                           ACCESS_KEY, SECRET_KEY, "us-east-1")
+
+
+def streaming_signing(headers):
+    authorization = headers["authorization"]
+    previous = authorization.split("Signature=", 1)[1]
+    date = headers["x-amz-date"]
+    scope = date[:8] + "/us-east-1/s3/aws4_request"
+    key = ("AWS4" + SECRET_KEY).encode()
+    for value in [date[:8], "us-east-1", "s3", "aws4_request"]:
+        key = hmac.new(key, value.encode(), hashlib.sha256).digest()
+    return key, date, scope, previous
+
+
+def payload_chunk_signature(key, date, scope, previous, data):
+    empty_hash = hashlib.sha256(b"").hexdigest()
+    string_to_sign = "\n".join([
+        "AWS4-HMAC-SHA256-PAYLOAD", date, scope, previous,
+        empty_hash, hashlib.sha256(data).hexdigest()])
+    return hmac.new(key, string_to_sign.encode(), hashlib.sha256).hexdigest()
+
+
+def trailer_chunk_signature(key, date, scope, previous, trailer_text):
+    string_to_sign = "\n".join([
+        "AWS4-HMAC-SHA256-TRAILER", date, scope, previous,
+        hashlib.sha256(trailer_text).hexdigest()])
+    return hmac.new(key, string_to_sign.encode(), hashlib.sha256).hexdigest()
+
+
+def signed_aws_chunked_body(body, headers, chunk_size=123):
+    key, date, scope, previous = streaming_signing(headers)
+
+    encoded = bytearray()
+    for index in range(0, len(body), chunk_size):
+        chunk = body[index:index + chunk_size]
+        chunk_signature = payload_chunk_signature(key, date, scope, previous, chunk)
+        encoded += f"{len(chunk):x};chunk-signature={chunk_signature}\r\n".encode() + chunk + b"\r\n"
+        previous = chunk_signature
+    final_signature = payload_chunk_signature(key, date, scope, previous, b"")
+    encoded += f"0;chunk-signature={final_signature}\r\n\r\n".encode()
+    return bytes(encoded)
+
+
+def signed_aws_chunked_trailer_body(body, headers, trailer_text, chunk_size=123):
+    key, date, scope, previous = streaming_signing(headers)
+    encoded = bytearray()
+    for index in range(0, len(body), chunk_size):
+        chunk = body[index:index + chunk_size]
+        chunk_signature = payload_chunk_signature(key, date, scope, previous, chunk)
+        encoded += f"{len(chunk):x};chunk-signature={chunk_signature}\r\n".encode() + chunk + b"\r\n"
+        previous = chunk_signature
+    final_signature = payload_chunk_signature(key, date, scope, previous, b"")
+    trailer_signature = trailer_chunk_signature(key, date, scope, final_signature, trailer_text)
+    encoded += f"0;chunk-signature={final_signature}\r\n".encode()
+    encoded += trailer_text
+    encoded += b"\r\nx-amz-trailer-signature:" + trailer_signature.encode() + b"\r\n\r\n"
+    return bytes(encoded)
 
 
 def response(connection, close=True):
@@ -226,7 +311,149 @@ def safety(directory):
         }, ACCESS_KEY, SECRET_KEY, "us-east-1")
         assert response(pending(port, path, len(encoded), encoded, missing))[0] == 501
         assert client.request("GET", path)[1] == aws_body
-        body = aws_body
+        signed_body = b"signed aws-chunked payload" * 100
+        signed_headers = signed_chunk_headers(path, port, signed_body)
+        signed_encoded = signed_aws_chunked_body(signed_body, signed_headers)
+        status, reply = response(pending(port, path, len(signed_encoded), signed_encoded, signed_headers))
+        assert status == 200, (status, reply)
+        assert client.request("GET", path)[1] == signed_body
+        metadata, _ = client.request("HEAD", path)
+        assert metadata.get("content-encoding", "") == ""
+        prefix, rest = signed_encoded.split(b";chunk-signature=", 1)
+        signature, rest = rest.split(b"\r\n", 1)
+        replacement = b"0" * 64 if signature != b"0" * 64 else b"1" * 64
+        bad_signature = prefix + b";chunk-signature=" + replacement + b"\r\n" + rest
+        assert response(pending(port, path, len(bad_signature), bad_signature, signed_headers))[0] == 403
+        assert client.request("GET", path)[1] == signed_body
+        missing_signature = prefix + b"\r\n" + rest
+        assert response(pending(port, path, len(missing_signature), missing_signature, signed_headers))[0] == 400
+        assert client.request("GET", path)[1] == signed_body
+        data_start = signed_encoded.index(b"\r\n") + 2
+        tampered = bytearray(signed_encoded)
+        tampered[data_start] ^= 1
+        assert response(pending(port, path, len(tampered), bytes(tampered), signed_headers))[0] == 403
+        assert client.request("GET", path)[1] == signed_body
+        prefix, rest = signed_encoded.rsplit(b";chunk-signature=", 1)
+        signature, rest = rest.split(b"\r\n", 1)
+        replacement = b"0" * 64 if signature != b"0" * 64 else b"1" * 64
+        bad_final = prefix + b";chunk-signature=" + replacement + b"\r\n" + rest
+        assert response(pending(port, path, len(bad_final), bad_final, signed_headers))[0] == 403
+        assert client.request("GET", path)[1] == signed_body
+        wrong_length = signed_chunk_headers(path, port, signed_body, {
+            "x-amz-decoded-content-length": str(len(signed_body) + 1)})
+        wrong_length_data = signed_aws_chunked_body(signed_body, wrong_length)
+        assert response(pending(port, path, len(wrong_length_data), wrong_length_data, wrong_length))[0] == 400
+        assert client.request("GET", path)[1] == signed_body
+        with_trailer = signed_encoded[:-2] + b"x-amz-checksum-crc32: AAAAAA==\r\n\r\n"
+        assert response(pending(port, path, len(with_trailer), with_trailer, signed_headers))[0] == 400
+        assert client.request("GET", path)[1] == signed_body
+        trailer_signed_body = b"signed aws-chunked trailer payload" * 100
+        trailer_crc32 = base64.b64encode(zlib.crc32(trailer_signed_body).to_bytes(4, "big")).decode()
+        trailer_sha256 = base64.b64encode(hashlib.sha256(trailer_signed_body).digest()).decode()
+        trailer_headers = signed_trailer_headers(
+            path, port, trailer_signed_body, "x-amz-checksum-crc32", "CRC32")
+        trailer_text = f"x-amz-checksum-crc32:{trailer_crc32}\n".encode()
+        trailer_encoded = signed_aws_chunked_trailer_body(
+            trailer_signed_body, trailer_headers, trailer_text)
+        status, reply = response(pending(
+            port, path, len(trailer_encoded), trailer_encoded, trailer_headers))
+        assert status == 200, (status, reply)
+        assert client.request("GET", path)[1] == trailer_signed_body
+        metadata, _ = client.request("HEAD", path)
+        assert metadata.get("content-encoding", "") == ""
+        sha_headers = signed_trailer_headers(
+            path, port, trailer_signed_body, "x-amz-checksum-sha256", "SHA256")
+        sha_text = f"x-amz-checksum-sha256:{trailer_sha256}\n".encode()
+        sha_encoded = signed_aws_chunked_trailer_body(trailer_signed_body, sha_headers, sha_text)
+        assert response(pending(port, path, len(sha_encoded), sha_encoded, sha_headers))[0] == 200
+        assert client.request("GET", path)[1] == trailer_signed_body
+        bad_checksum_text = b"x-amz-checksum-crc32:AAAAAA==\n"
+        bad_checksum = signed_aws_chunked_trailer_body(
+            trailer_signed_body, trailer_headers, bad_checksum_text)
+        assert response(pending(
+            port, path, len(bad_checksum), bad_checksum, trailer_headers))[0] == 400
+        assert client.request("GET", path)[1] == trailer_signed_body
+        prefix, signature = trailer_encoded.rsplit(b"x-amz-trailer-signature:", 1)
+        replacement = b"0" * 64 if signature[:64] != b"0" * 64 else b"1" * 64
+        bad_trailer_signature = prefix + b"x-amz-trailer-signature:" + replacement + b"\r\n\r\n"
+        assert response(pending(
+            port, path, len(bad_trailer_signature), bad_trailer_signature, trailer_headers))[0] == 403
+        assert client.request("GET", path)[1] == trailer_signed_body
+        missing_trailer_signature = prefix + b"\r\n"
+        assert response(pending(
+            port, path, len(missing_trailer_signature), missing_trailer_signature, trailer_headers))[0] == 400
+        assert client.request("GET", path)[1] == trailer_signed_body
+        undeclared_text = f"x-amz-checksum-sha256:{trailer_sha256}\n".encode()
+        undeclared = signed_aws_chunked_trailer_body(
+            trailer_signed_body, trailer_headers, undeclared_text)
+        assert response(pending(port, path, len(undeclared), undeclared, trailer_headers))[0] == 400
+        assert client.request("GET", path)[1] == trailer_signed_body
+        wrong_trailer_length = signed_trailer_headers(
+            path, port, trailer_signed_body, "x-amz-checksum-crc32", "CRC32", {
+                "x-amz-decoded-content-length": str(len(trailer_signed_body) + 1)})
+        wrong_trailer_data = signed_aws_chunked_trailer_body(
+            trailer_signed_body, wrong_trailer_length, trailer_text)
+        assert response(pending(
+            port, path, len(wrong_trailer_data), wrong_trailer_data, wrong_trailer_length))[0] == 400
+        assert client.request("GET", path)[1] == trailer_signed_body
+        multi_name = "x-amz-checksum-crc32,x-amz-checksum-sha256"
+        multi_headers = signed_trailer_headers(
+            path, port, trailer_signed_body, multi_name, "CRC32")
+        multi_text = (f"x-amz-checksum-crc32:{trailer_crc32}\n"
+                      f"x-amz-checksum-sha256:{trailer_sha256}\n").encode()
+        multi_encoded = signed_aws_chunked_trailer_body(
+            trailer_signed_body, multi_headers, multi_text)
+        assert response(pending(
+            port, path, len(multi_encoded), multi_encoded, multi_headers))[0] == 200
+        assert client.request("GET", path)[1] == trailer_signed_body
+        missing_declared_headers = signed_trailer_headers(
+            path, port, trailer_signed_body, multi_name, "CRC32")
+        missing_declared = signed_aws_chunked_trailer_body(
+            trailer_signed_body, missing_declared_headers, trailer_text)
+        assert response(pending(
+            port, path, len(missing_declared), missing_declared, missing_declared_headers))[0] == 400
+        assert client.request("GET", path)[1] == trailer_signed_body
+        duplicate_text = trailer_text + trailer_text
+        duplicate = signed_aws_chunked_trailer_body(
+            trailer_signed_body, trailer_headers, duplicate_text)
+        assert response(pending(
+            port, path, len(duplicate), duplicate, trailer_headers))[0] == 400
+        assert client.request("GET", path)[1] == trailer_signed_body
+        plain_headers = signed_trailer_headers(
+            path, port, trailer_signed_body, "x-amz-checksum-crc32", "CRC32",
+            include_content_encoding=False)
+        plain_encoded = signed_aws_chunked_trailer_body(
+            trailer_signed_body, plain_headers, trailer_text)
+        assert response(pending(
+            port, path, len(plain_encoded), plain_encoded, plain_headers))[0] == 200
+        assert client.request("GET", path)[1] == trailer_signed_body
+        upper_signature = trailer_encoded.replace(
+            b"x-amz-trailer-signature:", b"X-Amz-Trailer-Signature:", 1)
+        assert response(pending(
+            port, path, len(upper_signature), upper_signature, trailer_headers))[0] == 200
+        assert client.request("GET", path)[1] == trailer_signed_body
+        extra_byte = trailer_encoded + b"x"
+        assert response(pending(
+            port, path, len(extra_byte), extra_byte, trailer_headers))[0] == 400
+        assert client.request("GET", path)[1] == trailer_signed_body
+        missing_end = trailer_encoded[:-2]
+        assert response(pending(
+            port, path, len(missing_end), missing_end, trailer_headers))[0] == 400
+        assert client.request("GET", path)[1] == trailer_signed_body
+        oversized_text = b"x-amz-checksum-crc32:" + b"A" * 9000 + b"\n"
+        oversized = signed_aws_chunked_trailer_body(
+            trailer_signed_body, trailer_headers, oversized_text)
+        assert response(pending(
+            port, path, len(oversized), oversized, trailer_headers))[0] == 400
+        assert client.request("GET", path)[1] == trailer_signed_body
+        zero_start = trailer_encoded.index(b"0;chunk-signature=")
+        zero_signature = trailer_encoded[zero_start + len(b"0;chunk-signature="):zero_start + len(b"0;chunk-signature=") + 64]
+        zero_replacement = b"0" * 64 if zero_signature != b"0" * 64 else b"1" * 64
+        bad_zero = trailer_encoded[:zero_start + len(b"0;chunk-signature=")] + zero_replacement + trailer_encoded[zero_start + len(b"0;chunk-signature=") + 64:]
+        assert response(pending(
+            port, path, len(bad_zero), bad_zero, trailer_headers))[0] == 403
+        assert client.request("GET", path)[1] == trailer_signed_body
+        body = trailer_signed_body
         client.request("PUT", "/stream-bucket?versioning", b"<VersioningConfiguration><Status>Enabled</Status></VersioningConfiguration>")
         _, upload = client.xml("POST", "/stream-bucket/part?uploads")
         upload_id = upload.findtext("{*}UploadId")

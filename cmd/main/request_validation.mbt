@@ -102,14 +102,29 @@ fn content_encoding_without_aws_chunked(value : String) -> String {
 }
 
 ///|
+fn aws_chunked_payload_mode(request : @http.Request) -> String {
+  let value = header(request.headers, "x-amz-content-sha256")
+  if value == "STREAMING-UNSIGNED-PAYLOAD-TRAILER" ||
+    value == "STREAMING-AWS4-HMAC-SHA256-PAYLOAD" ||
+    value == "STREAMING-AWS4-HMAC-SHA256-PAYLOAD-TRAILER" {
+    value
+  } else {
+    ""
+  }
+}
+
+///|
 fn aws_chunked_headers_present(request : @http.Request) -> Bool {
-  if !content_encoding_has_aws_chunked(
-      header(request.headers, "content-encoding"),
-    ) ||
-    header(request.headers, "x-amz-content-sha256") !=
-    "STREAMING-UNSIGNED-PAYLOAD-TRAILER" ||
+  let mode = aws_chunked_payload_mode(request)
+  if mode.is_empty() ||
     range_number(header(request.headers, "x-amz-decoded-content-length"))
     is None {
+    return false
+  }
+  if mode == "STREAMING-UNSIGNED-PAYLOAD-TRAILER" &&
+    !content_encoding_has_aws_chunked(
+      header(request.headers, "content-encoding"),
+    ) {
     return false
   }
   true
@@ -120,10 +135,33 @@ fn valid_aws_chunked_upload(request : @http.Request) -> Bool {
   if !aws_chunked_headers_present(request) {
     return false
   }
+  let mode = aws_chunked_payload_mode(request)
   match parsed_trailer_names(request) {
-    Some(names) => !names.is_empty()
+    Some(names) =>
+      if mode == "STREAMING-AWS4-HMAC-SHA256-PAYLOAD" {
+        names.is_empty()
+      } else {
+        !names.is_empty()
+      }
     None => false
   }
+}
+
+///|
+fn signed_aws_chunked_upload(request : @http.Request) -> Bool {
+  valid_aws_chunked_upload(request) &&
+  (
+    aws_chunked_payload_mode(request) == "STREAMING-AWS4-HMAC-SHA256-PAYLOAD" ||
+    aws_chunked_payload_mode(request) ==
+    "STREAMING-AWS4-HMAC-SHA256-PAYLOAD-TRAILER"
+  )
+}
+
+///|
+fn signed_aws_chunked_trailer(request : @http.Request) -> Bool {
+  valid_aws_chunked_upload(request) &&
+  aws_chunked_payload_mode(request) ==
+  "STREAMING-AWS4-HMAC-SHA256-PAYLOAD-TRAILER"
 }
 
 ///|

@@ -129,6 +129,12 @@ def mc_checks(binary, directory, endpoint, environment):
     target = f"moon/mc-compat/{key}"
     run(mc + ["cp", "--disable-multipart", source, target], environment)
     assert run(mc + ["cat", target], environment) == source.read_bytes()
+    for algorithm in ["CRC32", "SHA256"]:
+        checksum_target = f"moon/mc-compat/checksum-{algorithm.lower()}.bin"
+        run(mc + ["cp", "--disable-multipart", "--checksum", algorithm, source, checksum_target], environment)
+        assert run(mc + ["cat", checksum_target], environment) == source.read_bytes()
+        run(mc + ["stat", checksum_target], environment)
+        run(mc + ["rm", checksum_target], environment)
     run(mc + ["cp", target, "moon/mc-compat/copy.bin"], environment)
     assert run(mc + ["cat", "moon/mc-compat/copy.bin"], environment) == source.read_bytes()
     listing = run(mc + ["ls", "--recursive", "moon/mc-compat"], environment).decode()
@@ -233,6 +239,7 @@ def main():
                         with tls_proxy(directory / "tls", port) as (tls_port, context, _):
                             if suite == "mc":
                                 mc_checks(args.tools / "mc", directory, f"https://127.0.0.1:{tls_port}", environment)
+                                mc_checks(args.tools / "mc", directory, f"http://127.0.0.1:{port}", environment)
                             else:
                                 proxy_checks(tls_port, context)
             results[suite] = dict(status="passed", seconds=round(time.monotonic() - started, 2))

@@ -1,0 +1,44 @@
+{
+  "timestamp": "2026-12-10T06:57:29.087832+00:00",
+  "status": "passed",
+  "revision": "c01bb9690eac31ffd19c7584ad0c0f4150948761",
+  "tracked_changes": true,
+  "client": {
+    "library": "github.com/minio/minio-go/v7",
+    "version": "v7.4.2-0.20261209035508-f79cdb3dde98",
+    "module_checksum": "h1:0/SP/enBzVyhz2egfxdNVIQP0uXYApJyKykDpKkuy8U=",
+    "commit": "f79cdb3dde9847af34009f1847d6453cc45c02ad",
+    "go": "go version go1.26.0 linux/amd64",
+    "harness_sha256": {
+      "main.go": "ade684656ea37755a73520c14b828134a63da9a79171c0080f0ddf560436b92f",
+      "go.mod": "94cc01ae2da04894140a3ae61cf5ccf889383c450a515711265015c7a120d53c",
+      "go.sum": "10254fd3ecd03d9e14b0c84ed5c34cc99e03b867e3a949b56316e6564ee4ed37"
+    }
+  },
+  "wire": [
+    {
+      "path": "/signed-trailer-bucket/object-crc32",
+      "payload_mode": "STREAMING-AWS4-HMAC-SHA256-PAYLOAD-TRAILER",
+      "trailer": "x-amz-checksum-crc32",
+      "content_length": 160477
+    },
+    {
+      "path": "/signed-trailer-bucket/object-sha256",
+      "payload_mode": "STREAMING-AWS4-HMAC-SHA256-PAYLOAD-TRAILER",
+      "trailer": "x-amz-checksum-sha256",
+      "content_length": 160514
+    }
+  ],
+  "round_trips": [
+    {
+      "algorithm": "CRC32",
+      "bytes": 160000,
+      "passed": true
+    },
+    {
+      "algorithm": "SHA256",
+      "bytes": 160000,
+      "passed": true
+    }
+  ]
+}

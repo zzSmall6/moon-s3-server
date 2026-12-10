@@ -12,7 +12,7 @@ New client versions need a new acceptance run.
 | --- | --- | --- |
 | Python SDK | botocore 1.44.0, boto3 1.44.0 | Ten SDK suites; 100 MiB multipart SHA-256 round trip |
 | AWS CLI | 2.22.35, official Linux x86-64 archive | Bucket CRUD, file upload/download, ListObjectsV2, copy, presign, multipart completion, object attributes, batch delete |
-| MinIO `mc` | RELEASE.2025-04-16T18-13-26Z, commit `b00526b153a31b36767991a4f5ce2cced435ee8e` | TLS: `mb`, `cp --disable-multipart`, `cat`, `stat`, recursive `ls`, server-side copy, individual `rm`, `rb` |
+| MinIO `mc` | RELEASE.2025-04-16T18-13-26Z, commit `b00526b153a31b36767991a4f5ce2cced435ee8e` | TLS and plain HTTP: `mb`, `cp --disable-multipart`, `cp --checksum CRC32|SHA256`, `cat`, `stat`, recursive `ls`, server-side copy, individual `rm`, `rb` |
 | Ceph `s3-tests` | commit `5b3987116eca0b4b8fa57d6b10f3db57bab196b6` | 50 original selected cases in `s3tests/functional/test_s3.py` |
 | Nginx | 1.28.0-alpine, immutable image digest in the lock file | TLS signing, raw URI preservation, presign, Range, header/URI/body rejection |
 
@@ -63,14 +63,14 @@ This configuration provides no evidence of IAM compatibility.
 
 | Area | Supported subset | Boundary |
 | --- | --- | --- |
-| Authentication | SigV4 header and presigned GET/HEAD/PUT/DELETE | Path-style; no SigV2, STS, signed AWS chunks or signed request trailers |
+| Authentication | SigV4 header, signed AWS streaming chunks and trailers, and presigned GET/HEAD/PUT/DELETE | Path-style; no SigV2 or STS |
 | Buckets | Create, list, head, delete; `GET ?location` | One local region: location is empty (`us-east-1`); no region provisioning or redirects |
 | Listing | ListObjects V1/V2, prefix, delimiter, pagination, URL encoding; V1 marker and V2 cursor/start-after | XML character references preserve carriage returns in keys and markers; use `encoding-type=url` for characters XML 1.0 cannot represent. V1 includes owner; V2 `fetch-owner=true` returns the service owner `moonbit`; tokens do not provide a snapshot |
 | Objects | PUT/GET/HEAD/DELETE, ETag, Content-Type, custom metadata, standard HTTP metadata, object tags, object attributes, object ACLs, one Range, read/write conditions, response header overrides | Custom metadata limited to 2 KiB ASCII; tags limited to ten pairs with the [documented profile](tagging.md); HTTP metadata limited to 8 KiB total and control-character-free; ACLs limited to owner/`AllUsers`/`AuthenticatedUsers`; only `STANDARD` storage class; no encryption |
 | Copy | CopyObject and UploadPartCopy, source conditions/version selection; CopyObject COPY/REPLACE metadata and tags independently | CopyObject and copied part limit 5 GiB; part range must be explicit `bytes=first-last` or omitted; UploadPartCopy does not alter destination tags |
 | Multipart | Initiate, upload/list parts, list uploads, complete, abort, startup recovery, expiration; CRC32/SHA256 part checksums | 1–10000 parts; 5 MiB minimum except last; parts must fit request and shared staging limits; no composite multipart object checksum |
 | Batch delete | `POST /bucket?delete`, 1–1000 keys, optional VersionId, Quiet, per-key errors | At most 1 MiB XML; no conditional object fields, MFA, object-lock retention or batch-wide conditions |
-| Integrity | Content-MD5; CRC32/SHA-256 headers or unsigned trailers; unsigned `aws-chunked`; multipart part checksums; stored full-object SHA-256 response checksum | Other checksum algorithms and signed chunks/trailers rejected; multipart completion does not emit a composite checksum |
+| Integrity | Content-MD5; CRC32/SHA-256 headers or trailers; unsigned and SigV4-signed streaming chunks and trailers; multipart part checksums; stored full-object SHA-256 response checksum | Other checksum algorithms rejected; multipart completion does not emit a composite checksum |
 | Settings | Bucket CORS, enable/suspend versioning, bucket tags, restricted public-read policies, policy status, restricted bucket ACLs | General IAM, lifecycle, replication and encryption configuration outside the contract |
 
 `GetObjectAttributes` supports ETag, checksum, storage class, object size and
@@ -101,7 +101,8 @@ checksum behavior is accepted by boto3/botocore and AWS CLI; the CLI uses a
 private path-style config. Do not supply encryption flags.
 `x-amz-storage-class: STANDARD` is accepted; other storage classes return 501.
 Custom and HTTP metadata follow the [documented limits](metadata.md). CRC32 and
-SHA-256 request checksums in headers or unsigned trailers are verified.
+SHA-256 request checksums in headers or trailers are verified, including
+`STREAMING-AWS4-HMAC-SHA256-PAYLOAD-TRAILER` trailer signatures.
 `x-amz-checksum-mode: ENABLED` returns the stored SHA-256 on full GET/HEAD
 responses and omits it for partial content. CopyObject accepts a CRC32 or
 SHA256 algorithm and returns the matching checksum.
@@ -112,16 +113,29 @@ five standard permissions are parsed. Public object reads and public bucket
 listing use the matching `READ` grants. Canned ACLs and `x-amz-grant-*` headers
 must be signed. See [access control](access-control.md).
 
-`mc` uses streaming signatures when uploading over HTTP. Use HTTPS via
-[the Nginx example](deployment.md#tls-reverse-proxy), file inputs with known
-sizes, and `cp --disable-multipart`. `--checksum`, streaming stdin uploads,
-mirror/sync, multipart `mc` transfers and advanced management commands are
-outside this acceptance. `mc` may probe `?object-lock`; the server explicitly
-rejects it with 501 and this pinned client continues ordinary file operations.
-The local TLS regression uses a temporary self-signed certificate and
-`--insecure`; use a trusted certificate with verification in deployments.
+`mc` uses `STREAMING-AWS4-HMAC-SHA256-PAYLOAD` when uploading over plain HTTP;
+those signed chunks are verified against the seed signature. HTTPS remains the
+recommended transport and is covered by [the Nginx example](deployment.md#tls-reverse-proxy).
+Use file inputs with known sizes and `cp --disable-multipart`.
+`cp --checksum CRC32|SHA256` is covered over TLS and plain HTTP; the HTTP path
+exercises signed streaming trailers. Streaming stdin uploads, mirror/sync,
+multipart `mc` transfers and advanced management commands are outside this
+acceptance. `mc` may probe `?object-lock`; the server explicitly rejects it
+with 501 and this pinned client continues ordinary file operations. The local TLS regression uses a
+temporary self-signed certificate and `--insecure`; use a trusted certificate
+with verification in deployments.
 
 ## Acceptance results
+
+The [P1 acceptance record](p1-acceptance.md) verifies source `c01bb96` against
+the pinned clients, ten SDK suites and the local regression set. It also records
+the exact compatibility report and SDK log.
+
+The post-P1
+[signed streaming acceptance candidate](signed-streaming-acceptance.md) records
+the complete local, SDK and external-client run for signed chunks and trailers
+on top of `c01bb96`. It remains a candidate until the changes are committed and
+the same gates pass from a clean worktree at that commit.
 
 The [P0 acceptance record](p0-acceptance.md) verifies the expanded 50-case Ceph
 selection and eight SDK suites on source `584cea4`, including V1 listing and
