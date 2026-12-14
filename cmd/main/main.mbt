@@ -162,6 +162,11 @@ fn request_checksum_algorithm(request : @http.Request) -> String {
     trailers.contains("x-amz-checksum-crc32") {
     "CRC32"
   } else if request.headers.contains(
+      @http.CaseInsensitiveString("x-amz-checksum-crc32c"),
+    ) ||
+    trailers.contains("x-amz-checksum-crc32c") {
+    "CRC32C"
+  } else if request.headers.contains(
       @http.CaseInsensitiveString("x-amz-checksum-sha256"),
     ) ||
     trailers.contains("x-amz-checksum-sha256") {
@@ -378,6 +383,36 @@ async fn object_meta(
 }
 
 ///|
+fn put_object_checksum(
+  request : @http.Request,
+  staged : RequestBody?,
+  body : Bytes,
+) -> ObjectChecksum {
+  let algorithm = request_checksum_algorithm(request)
+  if algorithm.is_empty() {
+    return empty_object_checksum()
+  }
+  let value = match staged {
+    Some(staged) =>
+      if algorithm == "SHA256" {
+        sha256_base64(staged.sha256).unwrap_or("")
+      } else if algorithm == "CRC32" {
+        staged.crc32
+      } else if algorithm == "CRC32C" {
+        staged.crc32c
+      } else {
+        ""
+      }
+    None => bytes_object_checksum(algorithm, body)
+  }
+  if value.is_empty() {
+    empty_object_checksum()
+  } else {
+    { algorithm, value, checksum_type: "FULL_OBJECT", }
+  }
+}
+
+///|
 async fn put_object(
   config : Config,
   request : @http.Request,
@@ -407,6 +442,7 @@ async fn put_object(
     value => value
   }
   let http_metadata = request_object_http_metadata(request)
+  let object_checksum = put_object_checksum(request, staged, body)
   if !valid_object_http_metadata(http_metadata) {
     send_error(
       conn,
@@ -453,6 +489,7 @@ async fn put_object(
         tags=request_tags(request).unwrap(),
         acl~,
         http_metadata~,
+        object_checksum~,
         parts=[],
       ),
     )
@@ -466,31 +503,11 @@ async fn put_object(
     "ETag": "\"" + etag + "\"",
     "Access-Control-Allow-Origin": config.cors_origin,
   }
-  match request_checksum_algorithm(request) {
-    "CRC32" =>
-      match staged {
-        Some(staged) =>
-          if !staged.crc32.is_empty() {
-            headers[@http.CaseInsensitiveString("x-amz-checksum-crc32")] = staged.crc32
-            headers[@http.CaseInsensitiveString("Access-Control-Expose-Headers")] = "ETag, x-amz-checksum-crc32"
-          }
-        None => ()
-      }
-    "SHA256" =>
-      match staged {
-        Some(staged) =>
-          match sha256_base64(staged.sha256) {
-            Some(checksum) => {
-              headers[@http.CaseInsensitiveString("x-amz-checksum-sha256")] = checksum
-              headers[@http.CaseInsensitiveString(
-                "Access-Control-Expose-Headers",
-              )] = "ETag, x-amz-checksum-sha256"
-            }
-            None => ()
-          }
-        None => ()
-      }
-    _ => ()
+  if !object_checksum.value.is_empty() {
+    let name = "x-amz-checksum-" + object_checksum.algorithm.to_lower()
+    headers[@http.CaseInsensitiveString(name)] = object_checksum.value
+    headers[@http.CaseInsensitiveString("Access-Control-Expose-Headers")] = "ETag, " +
+      name
   }
   conn.send_response(200, "OK", extra_headers=headers)
   conn.end_response()
@@ -645,14 +662,24 @@ async fn get_object(
       return
     }
   }
-  if header(request.headers, "x-amz-checksum-mode") == "ENABLED" &&
-    !snapshot.sha256.is_empty() {
-    match sha256_base64(snapshot.sha256) {
-      Some(checksum) =>
-        conn.operation_headers[@http.CaseInsensitiveString(
-          "x-amz-checksum-sha256",
-        )] = checksum
-      None => ()
+  if header(request.headers, "x-amz-checksum-mode") == "ENABLED" {
+    if !snapshot.object_checksum.value.is_empty() {
+      conn.operation_headers[@http.CaseInsensitiveString(
+        "x-amz-checksum-" + snapshot.object_checksum.algorithm.to_lower(),
+      )] = snapshot.object_checksum.value
+      conn.operation_headers[@http.CaseInsensitiveString("x-amz-checksum-type")] = snapshot.object_checksum.checksum_type
+    } else if !snapshot.sha256.is_empty() {
+      match sha256_base64(snapshot.sha256) {
+        Some(checksum) => {
+          conn.operation_headers[@http.CaseInsensitiveString(
+            "x-amz-checksum-sha256",
+          )] = checksum
+          conn.operation_headers[@http.CaseInsensitiveString(
+            "x-amz-checksum-type",
+          )] = "FULL_OBJECT"
+        }
+        None => ()
+      }
     }
   }
   conn.send_response(200, "OK", extra_headers={
@@ -1484,7 +1511,12 @@ async fn handle_request(
     @http.CaseInsensitiveString("x-amz-checksum-crc32"),
   )
   let sdk_algorithm = header(request.headers, "x-amz-sdk-checksum-algorithm")
-  if crc32_header_present && crc32_header != payload.crc32 {
+  let multipart_completion = request.meth is Post &&
+    @core.query_value(params, "uploadId") is Some(_) &&
+    @core.query_value(params, "partNumber") is None
+  if !multipart_completion &&
+    crc32_header_present &&
+    crc32_header != payload.crc32 {
     send_error(
       conn,
       400,
@@ -1494,19 +1526,21 @@ async fn handle_request(
     )
     return
   }
-  match crc32_trailer {
-    Some(value) =>
-      if value != payload.crc32 {
-        send_error(
-          conn,
-          400,
-          "BadDigest",
-          "CRC32 trailer does not match the request body.",
-          config.cors_origin,
-        )
-        return
-      }
-    None => ()
+  if !multipart_completion {
+    match crc32_trailer {
+      Some(value) =>
+        if value != payload.crc32 {
+          send_error(
+            conn,
+            400,
+            "BadDigest",
+            "CRC32 trailer does not match the request body.",
+            config.cors_origin,
+          )
+          return
+        }
+      None => ()
+    }
   }
   if sdk_algorithm == "CRC32" && !crc32_header_present && crc32_trailer is None {
     send_error(
@@ -1514,6 +1548,53 @@ async fn handle_request(
       400,
       "BadDigest",
       "CRC32 does not match the request body.",
+      config.cors_origin,
+    )
+    return
+  }
+  let crc32c_header_present = request.headers.contains(
+    @http.CaseInsensitiveString("x-amz-checksum-crc32c"),
+  )
+  let crc32c_header = header(request.headers, "x-amz-checksum-crc32c")
+  let crc32c_trailer = trailers.get(
+    @http.CaseInsensitiveString("x-amz-checksum-crc32c"),
+  )
+  if !multipart_completion &&
+    crc32c_header_present &&
+    crc32c_header != payload.crc32c {
+    send_error(
+      conn,
+      400,
+      "BadDigest",
+      "CRC32C does not match the request body.",
+      config.cors_origin,
+    )
+    return
+  }
+  if !multipart_completion {
+    match crc32c_trailer {
+      Some(value) =>
+        if value != payload.crc32c {
+          send_error(
+            conn,
+            400,
+            "BadDigest",
+            "CRC32C trailer does not match the request body.",
+            config.cors_origin,
+          )
+          return
+        }
+      None => ()
+    }
+  }
+  if sdk_algorithm == "CRC32C" &&
+    !crc32c_header_present &&
+    crc32c_trailer is None {
+    send_error(
+      conn,
+      400,
+      "BadDigest",
+      "CRC32C does not match the request body.",
       config.cors_origin,
     )
     return

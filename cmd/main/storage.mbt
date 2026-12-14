@@ -227,10 +227,14 @@ async fn commit_object(
   tags~ : String = "",
   acl~ : String = "",
   http_metadata~ : ObjectHttpMetadata = empty_object_http_metadata(),
+  object_checksum~ : ObjectChecksum = empty_object_checksum(),
   parts~ : Array[ObjectPart] = [],
   upload_id? : String,
   event_name~ : String = "ObjectCreated:Put",
 ) -> String? {
+  if !valid_object_checksum(object_checksum) {
+    raise Failure("Invalid object checksum")
+  }
   if versioning_status(config, bucket) != "" {
     return Some(
       commit_version(
@@ -243,6 +247,7 @@ async fn commit_object(
         tags~,
         acl~,
         http_metadata~,
+        object_checksum~,
         parts~,
         upload_id?,
         event_name~,
@@ -267,7 +272,8 @@ async fn commit_object(
     object_http_metadata_record(http_metadata) +
     checksum_record(
       content_sha256(object_file(config, bucket, key) + ".pending"),
-    ),
+    ) +
+    object_checksum_record(object_checksum),
     sync=Full,
   )
   let journal = match upload_id {

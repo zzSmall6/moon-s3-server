@@ -24,6 +24,15 @@ PROJECT = pathlib.Path(__file__).resolve().parents[1]
 NS = {"s3": "http://s3.amazonaws.com/doc/2006-03-01/"}
 
 
+def crc32c(data):
+    checksum = 0xffffffff
+    for byte in data:
+        checksum ^= byte
+        for _ in range(8):
+            checksum = (checksum >> 1) ^ 0x82f63b78 if checksum & 1 else checksum >> 1
+    return base64.b64encode((checksum ^ 0xffffffff).to_bytes(4, "big")).decode()
+
+
 def main():
     parser = argparse.ArgumentParser(description="Test server-side copying against an authenticated temporary server.")
     parser.add_argument("--sdk", action="store_true", help="also check botocore copy and multipart-source interoperability")
@@ -128,6 +137,13 @@ def main():
                 error(copy(target=source_path), 400, "InvalidRequest")
                 check_copy(copy(target=source_path, headers={"x-amz-metadata-directive": "REPLACE", "content-type": "application/updated"}), payload)
                 assert request("HEAD", source_path)[1]["Content-Type"] == "application/updated"
+                status, _, body = copy(headers={"x-amz-checksum-algorithm": "CRC32C"})
+                assert status == 200, (status, body)
+                assert ET.fromstring(body).findtext("s3:ChecksumCRC32C", namespaces=NS) == crc32c(payload)
+                copied = request("HEAD", destination_path,
+                                 headers={"x-amz-checksum-mode": "ENABLED"})[1]
+                assert copied["x-amz-checksum-crc32c"] == crc32c(payload)
+                assert copied["x-amz-checksum-type"] == "FULL_OBJECT"
 
                 error(copy(source="/source-bucket/missing"), 404, "NoSuchKey")
                 error(copy(source="/absent-bucket/source"), 404, "NoSuchBucket")
@@ -201,8 +217,14 @@ def main():
                         assert client.head_object(**destination)["ContentType"] == "application/sdk"
                         result = client.copy_object(**destination, CopySource=source, ChecksumAlgorithm="SHA256")
                         assert result["CopyObjectResult"]["ChecksumSHA256"] == base64.b64encode(hashlib.sha256(payload).digest()).decode()
+                        copied = client.head_object(**destination, ChecksumMode="ENABLED")
+                        assert copied["ChecksumSHA256"] == result["CopyObjectResult"]["ChecksumSHA256"]
+                        assert copied["ChecksumType"] == "FULL_OBJECT"
                         result = client.copy_object(**destination, CopySource=source, ChecksumAlgorithm="CRC32")
                         assert result["CopyObjectResult"]["ChecksumCRC32"] == base64.b64encode(zlib.crc32(payload).to_bytes(4, "big")).decode()
+                        copied = client.head_object(**destination, ChecksumMode="ENABLED")
+                        assert copied["ChecksumCRC32"] == result["CopyObjectResult"]["ChecksumCRC32"]
+                        assert copied["ChecksumType"] == "FULL_OBJECT"
                         with client.get_object(**destination, Range="bytes=0-3", ChecksumMode="ENABLED")["Body"] as body:
                             assert body.read() == payload[:4]
                         link = urllib.parse.urlsplit(client.generate_presigned_url("copy_object", Params={**destination, "CopySource": source}))

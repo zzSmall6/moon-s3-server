@@ -35,6 +35,9 @@ type LiveConnection
 
 type MultipartUpload
 
+#derive(Eq, @debug.Debug)
+type ObjectChecksum
+
 type ObjectHttpMetadata
 
 #derive(Eq, @debug.Debug)

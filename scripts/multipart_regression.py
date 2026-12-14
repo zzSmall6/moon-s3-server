@@ -36,8 +36,7 @@ def main():
     path = "/" + bucket + "/" + urllib.parse.quote(key, safe="/")
 
     def request(method, target, body=b"", headers=None, authenticated=True):
-        outgoing = sign(method, target, host, body) if authenticated else {}
-        outgoing.update(headers or {})
+        outgoing = sign(method, target, host, body, extra_headers=headers) if authenticated else headers or {}
         connection = http.client.HTTPConnection("127.0.0.1", port, timeout=60)
         try:
             connection.request(method, target, body=body, headers=outgoing)
@@ -74,6 +73,14 @@ def main():
     def checksum_value(algorithm, payload):
         if algorithm == "SHA256":
             return base64.b64encode(hashlib.sha256(payload).digest()).decode()
+        if algorithm == "CRC32C":
+            checksum = 0xffffffff
+            for byte in payload:
+                checksum ^= byte
+                for _ in range(8):
+                    checksum = (checksum >> 1) ^ 0x82f63b78 if checksum & 1 else checksum >> 1
+            checksum ^= 0xffffffff
+            return base64.b64encode(checksum.to_bytes(4, "big")).decode()
         return base64.b64encode(zlib.crc32(payload).to_bytes(4, "big")).decode()
 
     def part_with_checksum(upload, number, payload, algorithm, target):
@@ -85,14 +92,14 @@ def main():
         assert headers[f"x-amz-checksum-{algorithm.lower()}"] == checksum
         return headers["ETag"], checksum
 
-    def complete_with_checksums(upload, parts, algorithm, target):
+    def complete_with_checksums(upload, parts, algorithm, target, headers=None):
         document = ET.Element("CompleteMultipartUpload")
         for number, etag, checksum in parts:
             entry = ET.SubElement(document, "Part")
             ET.SubElement(entry, "PartNumber").text = str(number)
             ET.SubElement(entry, "ETag").text = etag
             ET.SubElement(entry, "Checksum" + algorithm).text = checksum
-        return request("POST", target + "?uploadId=" + upload, ET.tostring(document))
+        return request("POST", target + "?uploadId=" + upload, ET.tostring(document), headers=headers)
 
     def error(response, status, code):
         actual, _, body = response
@@ -235,8 +242,6 @@ def main():
                         for part in listed] == [("1", str(len(first))), ("2", str(len(last)))]
 
                 checksum_path = "/" + bucket + "/checksum-multipart"
-                error(request("POST", checksum_path + "?uploads",
-                              headers={"x-amz-checksum-algorithm": "CRC32C"}), 501, "NotImplemented")
                 sha_upload = initiate(checksum_path, "SHA256")
                 sha_first, sha_first_digest = part_with_checksum(
                     sha_upload, 1, first, "SHA256", checksum_path)
@@ -262,13 +267,19 @@ def main():
                                           headers={"x-amz-object-attributes": "ObjectParts,Checksum"})
                 assert status == 200, (status, body)
                 document = ET.fromstring(body)
-                assert document.findtext("s3:Checksum/s3:ChecksumType", namespaces=NS) == "FULL_OBJECT"
-                assert document.findtext("s3:Checksum/s3:ChecksumSHA256", namespaces=NS) == \
-                    base64.b64encode(hashlib.sha256(first + last).digest()).decode()
+                composite_sha = base64.b64encode(hashlib.sha256(
+                    base64.b64decode(sha_first_digest) + base64.b64decode(sha_last_digest)).digest()).decode()
+                assert document.findtext("s3:Checksum/s3:ChecksumType", namespaces=NS) == "COMPOSITE"
+                assert document.findtext("s3:Checksum/s3:ChecksumSHA256", namespaces=NS) == composite_sha
                 assert [(item.findtext("s3:PartNumber", namespaces=NS),
                          item.findtext("s3:ChecksumSHA256", namespaces=NS))
                         for item in document.findall("s3:ObjectParts/s3:Part", NS)] == \
                     [("1", sha_first_digest), ("2", sha_last_digest)]
+                status, headers, _ = request("GET", checksum_path,
+                                             headers={"x-amz-checksum-mode": "ENABLED"})
+                assert status == 200
+                assert headers["x-amz-checksum-sha256"] == composite_sha
+                assert headers["x-amz-checksum-type"] == "COMPOSITE"
 
                 crc_path = "/" + bucket + "/crc32-multipart"
                 crc_upload = initiate(crc_path, "CRC32")
@@ -281,10 +292,66 @@ def main():
                     crc_upload, [(1, crc_etag, crc_digest)], "CRC32", crc_path)
                 assert status == 200, (status, body)
                 status, _, body = request("GET", crc_path + "?attributes",
-                                          headers={"x-amz-object-attributes": "ObjectParts"})
+                                          headers={"x-amz-object-attributes": "ObjectParts,Checksum"})
                 assert status == 200, (status, body)
-                assert ET.fromstring(body).findtext(
+                document = ET.fromstring(body)
+                assert document.findtext(
                     "s3:ObjectParts/s3:Part/s3:ChecksumCRC32", namespaces=NS) == crc_digest
+                composite_crc32 = base64.b64encode(zlib.crc32(
+                    base64.b64decode(crc_digest)).to_bytes(4, "big")).decode()
+                assert document.findtext("s3:Checksum/s3:ChecksumCRC32", namespaces=NS) == composite_crc32
+                assert document.findtext("s3:Checksum/s3:ChecksumType", namespaces=NS) == "COMPOSITE"
+
+                crc32c_path = "/" + bucket + "/crc32c-multipart"
+                crc32c_upload = initiate(crc32c_path, "CRC32C")
+                crc32c_payload = b"crc32c multipart payload"
+                crc32c_etag, crc32c_digest = part_with_checksum(
+                    crc32c_upload, 1, crc32c_payload, "CRC32C", crc32c_path)
+                page = list_parts(crc32c_upload, "", crc32c_path)
+                assert page.findtext("s3:ChecksumAlgorithm", namespaces=NS) == "CRC32C"
+                assert page.findtext("s3:Part/s3:ChecksumCRC32C", namespaces=NS) == crc32c_digest
+                wrong_algorithm = complete_with_checksums(
+                    crc32c_upload, [(1, crc32c_etag, crc32c_digest)], "CRC32C",
+                    crc32c_path, headers={"x-amz-checksum-crc32": "AAAAAA=="})
+                error(wrong_algorithm, 400, "InvalidRequest")
+                status, _, body = complete_with_checksums(
+                    crc32c_upload, [(1, crc32c_etag, crc32c_digest)], "CRC32C", crc32c_path)
+                assert status == 200, (status, body)
+                assert request("GET", crc32c_path)[2] == crc32c_payload
+                composite_crc32c = checksum_value(
+                    "CRC32C", base64.b64decode(crc32c_digest))
+                status, headers, _ = request(
+                    "HEAD", crc32c_path, headers={"x-amz-checksum-mode": "ENABLED"})
+                assert status == 200
+                assert headers["x-amz-checksum-crc32c"] == composite_crc32c
+                assert headers["x-amz-checksum-type"] == "COMPOSITE"
+                status, _, body = request("GET", crc32c_path + "?attributes",
+                                          headers={"x-amz-object-attributes": "ObjectParts,Checksum"})
+                assert status == 200, (status, body)
+                document = ET.fromstring(body)
+                assert document.findtext(
+                    "s3:ObjectParts/s3:Part/s3:ChecksumCRC32C", namespaces=NS) == crc32c_digest
+                assert document.findtext("s3:Checksum/s3:ChecksumCRC32C", namespaces=NS) == composite_crc32c
+                assert document.findtext("s3:Checksum/s3:ChecksumType", namespaces=NS) == "COMPOSITE"
+
+                copy_source_path = "/" + bucket + "/crc32c-copy-source"
+                copy_source_payload = b"crc32c upload part copy source"
+                assert request("PUT", copy_source_path, copy_source_payload)[0] == 200
+                copy_path = "/" + bucket + "/crc32c-copy-part"
+                copy_upload = initiate(copy_path, "CRC32C")
+                status, _, body = request(
+                    "PUT", copy_path + f"?uploadId={copy_upload}&partNumber=1",
+                    headers={"x-amz-copy-source": copy_source_path,
+                             "x-amz-checksum-algorithm": "CRC32C"})
+                assert status == 200, (status, body)
+                document = ET.fromstring(body)
+                copied_etag = document.findtext("s3:ETag", namespaces=NS)
+                copied_checksum = document.findtext("s3:ChecksumCRC32C", namespaces=NS)
+                assert copied_checksum == checksum_value("CRC32C", copy_source_payload)
+                status, _, body = complete_with_checksums(
+                    copy_upload, [(1, copied_etag, copied_checksum)], "CRC32C", copy_path)
+                assert status == 200, (status, body)
+                assert request("GET", copy_path)[2] == copy_source_payload
 
                 aborted = initiate()
                 part(aborted, 1, b"discarded")
@@ -336,13 +403,24 @@ def main():
                 assert status == 200, (status, body)
                 checksum_version = next(value for name, value in completed_headers.items()
                                         if name.lower() == "x-amz-version-id")
+                version_composite = base64.b64encode(hashlib.sha256(
+                    base64.b64decode(checksum_digest)).digest()).decode()
                 status, _, body = request(
                     "GET", versioned_checksum_path + "?attributes&versionId=" + checksum_version,
-                    headers={"x-amz-object-attributes": "ObjectParts"})
+                    headers={"x-amz-object-attributes": "ObjectParts,Checksum"})
                 assert status == 200, (status, body)
-                assert ET.fromstring(body).findtext(
+                document = ET.fromstring(body)
+                assert document.findtext(
                     "s3:ObjectParts/s3:Part/s3:ChecksumSHA256",
                     namespaces=NS) == checksum_digest
+                assert document.findtext("s3:Checksum/s3:ChecksumSHA256", namespaces=NS) == version_composite
+                assert document.findtext("s3:Checksum/s3:ChecksumType", namespaces=NS) == "COMPOSITE"
+                status, headers, _ = request(
+                    "GET", versioned_checksum_path + "?versionId=" + checksum_version,
+                    headers={"x-amz-checksum-mode": "ENABLED"})
+                assert status == 200
+                assert headers["x-amz-checksum-sha256"] == version_composite
+                assert headers["x-amz-checksum-type"] == "COMPOSITE"
 
                 pending = [initiate(), initiate(), initiate("/" + bucket + "/z")]
                 found = []
@@ -460,8 +538,18 @@ def main():
                         client.complete_multipart_upload(
                             **checksum_parameters, UploadId=checksum_upload,
                             MultipartUpload={"Parts": checksum_parts})
+                        composite_sha = base64.b64encode(hashlib.sha256(b"".join(
+                            base64.b64decode(item["ChecksumSHA256"])
+                            for item in checksum_parts)).digest()).decode()
+                        downloaded = client.get_object(**checksum_parameters, ChecksumMode="ENABLED")
+                        with downloaded["Body"] as body:
+                            assert body.read() == checksum_chunk * 2
+                        assert downloaded["ChecksumSHA256"] == composite_sha
+                        assert downloaded["ChecksumType"] == "COMPOSITE"
                         attributes = client.get_object_attributes(
-                            **checksum_parameters, ObjectAttributes=["ObjectParts"])
+                            **checksum_parameters, ObjectAttributes=["ObjectParts", "Checksum"])
+                        assert attributes["Checksum"]["ChecksumSHA256"] == composite_sha
+                        assert attributes["Checksum"]["ChecksumType"] == "COMPOSITE"
                         assert [item["ChecksumSHA256"]
                                 for item in attributes["ObjectParts"]["Parts"]] == \
                             [item["ChecksumSHA256"] for item in checksum_parts]

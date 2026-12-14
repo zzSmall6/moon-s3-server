@@ -25,6 +25,15 @@ ACL_XML = (
 ).encode()
 
 
+def crc32c(data):
+    checksum = 0xffffffff
+    for byte in data:
+        checksum ^= byte
+        for _ in range(8):
+            checksum = (checksum >> 1) ^ 0x82f63b78 if checksum & 1 else checksum >> 1
+    return base64.b64encode((checksum ^ 0xffffffff).to_bytes(4, "big")).decode()
+
+
 def rejected(call, status, code=None):
     try:
         call()
@@ -180,10 +189,23 @@ def main():
                                            {"x-amz-sdk-checksum-algorithm": "SHA256"}), 400, "BadDigest")
             head = client.request("HEAD", "/controls-bucket/checksum", headers={"x-amz-checksum-mode": "ENABLED"})[0]
             assert head["x-amz-checksum-sha256"] == digest
+            assert head["x-amz-checksum-type"] == "FULL_OBJECT"
             metadata, body = client.request("GET", "/controls-bucket/checksum", headers={"x-amz-checksum-mode": "ENABLED"})
             assert body == payload and metadata["x-amz-checksum-sha256"] == digest
+            assert metadata["x-amz-checksum-type"] == "FULL_OBJECT"
             rejected(lambda: client.request("PUT", "/controls-bucket/bad-checksum", payload,
                                            {"x-amz-checksum-sha256": base64.b64encode(b"0" * 32).decode()}),
+                     400, "BadDigest")
+            crc32c_digest = crc32c(payload)
+            client.request("PUT", "/controls-bucket/crc32c", payload,
+                           {"x-amz-sdk-checksum-algorithm": "CRC32C", "x-amz-checksum-crc32c": crc32c_digest})
+            crc_head = client.request("HEAD", "/controls-bucket/crc32c", headers={"x-amz-checksum-mode": "ENABLED"})[0]
+            assert crc_head["x-amz-checksum-crc32c"] == crc32c_digest
+            assert crc_head["x-amz-checksum-type"] == "FULL_OBJECT"
+            crc_metadata, crc_body = client.request("GET", "/controls-bucket/crc32c", headers={"x-amz-checksum-mode": "ENABLED"})
+            assert crc_body == payload and crc_metadata["x-amz-checksum-crc32c"] == crc32c_digest
+            rejected(lambda: client.request("PUT", "/controls-bucket/bad-crc32c", payload,
+                                           {"x-amz-checksum-crc32c": crc32c(b"different")}),
                      400, "BadDigest")
             client.request("PUT", "/controls-bucket/standard-class", b"x", {"x-amz-storage-class": "STANDARD"})
             rejected(lambda: client.request("PUT", "/controls-bucket/glacier", b"x", {"x-amz-storage-class": "GLACIER"}),
@@ -195,10 +217,16 @@ def main():
                 "x-amz-object-attributes": "ETag,Checksum,ObjectParts,StorageClass,ObjectSize"})
             assert document.findtext("{*}ETag").strip('"') == hashlib.md5(payload).hexdigest()
             assert document.findtext("{*}Checksum/{*}ChecksumSHA256") == digest
+            assert document.findtext("{*}Checksum/{*}ChecksumType") == "FULL_OBJECT"
             assert document.findtext("{*}StorageClass") == "STANDARD"
             assert document.findtext("{*}ObjectSize") == str(len(payload))
             assert document.findtext("{*}ObjectParts/{*}PartsCount") == "1"
             assert document.find("{*}ObjectParts/{*}Part") is None
+            crc_attributes = object_path("controls-bucket", "crc32c", [("attributes", "")])
+            metadata, document = client.xml("GET", crc_attributes, headers={
+                "x-amz-object-attributes": "Checksum"})
+            assert document.findtext("{*}Checksum/{*}ChecksumCRC32C") == crc32c_digest
+            assert document.findtext("{*}Checksum/{*}ChecksumType") == "FULL_OBJECT"
 
             # Policy status tracks the restricted public-read policy.
             rejected(lambda: client.request("GET", "/controls-bucket?policyStatus"), 404, "NoSuchBucketPolicy")
@@ -243,6 +271,9 @@ def main():
             assert client.request("HEAD", "/controls-bucket/report")[0]["cache-control"] == "max-age=120"
             assert client.request("HEAD", "/controls-bucket/multipart")[0]["content-language"] == "ja"
             assert client.request("HEAD", "/controls-bucket/checksum", headers={"x-amz-checksum-mode": "ENABLED"})[0]["x-amz-checksum-sha256"] == base64.b64encode(hashlib.sha256(b"checksum body").digest()).decode()
+            crc_head = client.request("HEAD", "/controls-bucket/crc32c", headers={"x-amz-checksum-mode": "ENABLED"})[0]
+            assert crc_head["x-amz-checksum-crc32c"] == crc32c_digest
+            assert crc_head["x-amz-checksum-type"] == "FULL_OBJECT"
             _, tagged = client.xml("GET", "/controls-bucket?tagging")
             assert tagged.findall("{*}TagSet/{*}Tag") == []
             client.request("DELETE", "/controls-bucket?tagging")

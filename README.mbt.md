@@ -10,8 +10,8 @@ path-style URLs.
 
 - Bucket/object CRUD, batch delete, indexed ListObjects V1/V2, Range and conditional requests.
 - SigV4, SigV4 signed streaming chunks and trailers, presigned GET/HEAD/PUT/DELETE URLs, multiple access keys and per-key bucket permissions.
-- Resumable multipart uploads with CRC32/SHA256 part checksums, UploadPartCopy, versioning, server-side copy, metadata, [tags](docs/tagging.md), ACLs, object attributes and standard HTTP metadata.
-- Bucket tags, policy-status reporting, response header overrides and CRC32/SHA-256 request checksum headers or trailers.
+- Resumable multipart uploads with CRC32/CRC32C/SHA256 part checksums, UploadPartCopy, versioning, server-side copy, metadata, [tags](docs/tagging.md), ACLs, object attributes and standard HTTP metadata.
+- Bucket tags, policy-status reporting, response header overrides and CRC32/CRC32C/SHA-256 request checksum headers or trailers. Checksum mode and object attributes return persisted `FULL_OBJECT`/`COMPOSITE` values.
 - Bucket payload quotas, bounded disk staging and a configurable free-space reserve.
 - Bucket CORS, restricted public-read policies and durable event webhooks.
 - Transaction recovery, SHA-256 integrity patrol, offline backup/restore, CLI and Web console.

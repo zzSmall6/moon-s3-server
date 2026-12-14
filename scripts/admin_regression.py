@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+import base64
 import hashlib
 import http.client
 import io
@@ -102,7 +103,12 @@ def main():
                 assert request("PUT", "/backup-bucket")[0] == 200
                 assert request("PUT", "/empty-bucket")[0] == 200
                 payload = bytes(range(256)) * 65536
-                assert request("PUT", target, payload, {"Content-Type": "application/test"})[0] == 200
+                payload_sha256 = base64.b64encode(hashlib.sha256(payload).digest()).decode()
+                assert request("PUT", target, payload, {
+                    "Content-Type": "application/test",
+                    "x-amz-sdk-checksum-algorithm": "SHA256",
+                    "x-amz-checksum-sha256": payload_sha256,
+                })[0] == 200
                 assert request("PUT", "/backup-bucket/empty")[0] == 200
                 original_headers = request("HEAD", target)[1]
                 bucket_list = request("GET", "/")[2]
@@ -252,6 +258,11 @@ def main():
                 assert (status, body) == (200, payload)
                 for name in ["ETag", "Content-Type"]:
                     assert headers[name] == original_headers[name]
+                status, headers, _ = request(
+                    "HEAD", target, headers={"x-amz-checksum-mode": "ENABLED"})
+                assert status == 200
+                assert headers["x-amz-checksum-sha256"] == payload_sha256
+                assert headers["x-amz-checksum-type"] == "FULL_OBJECT"
                 assert request("GET", target, headers={"Range": "bytes=65530-65550"})[2] == payload[65530:65551]
                 assert request("GET", "/backup-bucket/empty")[2] == b""
                 assert request("HEAD", "/backup-bucket/completed")[1]["ETag"] == completed_etag

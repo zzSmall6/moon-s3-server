@@ -12,7 +12,7 @@ struct ObjectPart {
 fn valid_part_checksum(algorithm : String, value : String) -> Bool {
   let expected = if algorithm == "SHA256" {
     32
-  } else if algorithm == "CRC32" {
+  } else if algorithm == "CRC32" || algorithm == "CRC32C" {
     4
   } else {
     return false

@@ -322,6 +322,7 @@ async fn copy_object(
   let digest = @crypto.MD5::new()
   let sha256 = @crypto.SHA256::new()
   let mut crc32 = 0xffffffffU
+  let mut crc32c = 0xffffffffU
   while source.read_some(max_len=65536) is Some(chunk) {
     if !check_upload_disk(config, chunk.length().to_int64(), conn) {
       return
@@ -331,6 +332,8 @@ async fn copy_object(
       sha256.update(chunk)
     } else if checksum_algorithm == "CRC32" {
       crc32 = crc32_update(crc32, chunk)
+    } else if checksum_algorithm == "CRC32C" {
+      crc32c = crc32c_update(crc32c, chunk)
     }
     destination.write(chunk)
   }
@@ -340,8 +343,19 @@ async fn copy_object(
     @base64.encode(Bytes::from_array(sha256.finalize()).clamped_view())
   } else if checksum_algorithm == "CRC32" {
     crc32_encoded(crc32)
+  } else if checksum_algorithm == "CRC32C" {
+    crc32c_encoded(crc32c)
   } else {
     ""
+  }
+  let object_checksum : ObjectChecksum = if checksum.is_empty() {
+    empty_object_checksum()
+  } else {
+    {
+      algorithm: checksum_algorithm,
+      value: checksum,
+      checksum_type: "FULL_OBJECT",
+    }
   }
   let modified = destination.mtime().0
   conn.set_version(
@@ -363,6 +377,7 @@ async fn copy_object(
       },
       acl=requested_acl,
       http_metadata~,
+      object_checksum~,
       parts=[],
       event_name="ObjectCreated:Copy",
     ),
@@ -376,12 +391,16 @@ async fn copy_object(
     "</LastModified><ETag>\"" +
     etag +
     "\"</ETag>" +
-    (if checksum_algorithm == "SHA256" {
-      "<ChecksumSHA256>" + checksum + "</ChecksumSHA256>"
-    } else if checksum_algorithm == "CRC32" {
-      "<ChecksumCRC32>" + checksum + "</ChecksumCRC32>"
-    } else {
+    (if object_checksum.value.is_empty() {
       ""
+    } else {
+      "<" +
+      object_checksum_xml_name(object_checksum.algorithm) +
+      ">" +
+      object_checksum.value +
+      "</" +
+      object_checksum_xml_name(object_checksum.algorithm) +
+      ">"
     }) +
     "</CopyObjectResult>",
     config.cors_origin,

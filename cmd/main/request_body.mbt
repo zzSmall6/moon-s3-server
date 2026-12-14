@@ -7,6 +7,7 @@ struct RequestBody {
   mut md5 : String
   mut sha256 : String
   mut crc32 : String
+  mut crc32c : String
   trailers : Map[@http.CaseInsensitiveString, String]
 }
 
@@ -40,6 +41,7 @@ fn RequestBody::new(
     md5: "",
     sha256: "",
     crc32: "",
+    crc32c: "",
     trailers: Map([]),
   }
 }
@@ -172,13 +174,13 @@ fn streaming_trailer_signature(
 }
 
 ///|
-fn crc32_update(checksum : UInt32, body : Bytes) -> UInt32 {
+fn crc_update(checksum : UInt32, body : Bytes, polynomial : UInt32) -> UInt32 {
   let mut checksum = checksum
   for byte in body {
     checksum = checksum ^ byte.to_uint()
     for _ in 0..<8 {
       checksum = if (checksum & 1U) == 1U {
-        (checksum >> 1) ^ 0xedb88320U
+        (checksum >> 1) ^ polynomial
       } else {
         checksum >> 1
       }
@@ -188,7 +190,17 @@ fn crc32_update(checksum : UInt32, body : Bytes) -> UInt32 {
 }
 
 ///|
-fn crc32_encoded(checksum : UInt32) -> String {
+fn crc32_update(checksum : UInt32, body : Bytes) -> UInt32 {
+  crc_update(checksum, body, 0xedb88320U)
+}
+
+///|
+fn crc32c_update(checksum : UInt32, body : Bytes) -> UInt32 {
+  crc_update(checksum, body, 0x82f63b78U)
+}
+
+///|
+fn crc_encoded(checksum : UInt32) -> String {
   let checksum = checksum ^ 0xffffffffU
   @base64.encode(
     Bytes::from_array([
@@ -198,6 +210,16 @@ fn crc32_encoded(checksum : UInt32) -> String {
       checksum.to_byte(),
     ]).clamped_view(),
   )
+}
+
+///|
+fn crc32_encoded(checksum : UInt32) -> String {
+  crc_encoded(checksum)
+}
+
+///|
+fn crc32c_encoded(checksum : UInt32) -> String {
+  crc_encoded(checksum)
 }
 
 ///|
@@ -246,11 +268,16 @@ async fn RequestBody::receive(
   }
   let md5 = @crypto.MD5::new()
   let sha256 = @crypto.SHA256::new()
-  let checksum_requested = request.headers.contains(
+  let crc32_requested = request.headers.contains(
       @http.CaseInsensitiveString("x-amz-checksum-crc32"),
     ) ||
     header(request.headers, "x-amz-sdk-checksum-algorithm") == "CRC32" ||
     declared_trailer_names(request).contains("x-amz-checksum-crc32")
+  let crc32c_requested = request.headers.contains(
+      @http.CaseInsensitiveString("x-amz-checksum-crc32c"),
+    ) ||
+    header(request.headers, "x-amz-sdk-checksum-algorithm") == "CRC32C" ||
+    declared_trailer_names(request).contains("x-amz-checksum-crc32c")
   let signed_chunks = signed_aws_chunked_upload(request)
   let signed_trailer = signed_aws_chunked_trailer(request)
   let mut chunk_signing_key : FixedArray[Byte] = []
@@ -308,6 +335,7 @@ async fn RequestBody::receive(
     }
   }
   let mut crc32 = 0xffffffffU
+  let mut crc32c = 0xffffffffU
   let buffer = Buffer()
   let mut size = 0
   if valid_aws_chunked_upload(request) {
@@ -721,8 +749,11 @@ async fn RequestBody::receive(
         md5.update(chunk)
         sha256.update(chunk)
         chunk_sha256.update(chunk)
-        if checksum_requested {
+        if crc32_requested {
           crc32 = crc32_update(crc32, chunk)
+        }
+        if crc32c_requested {
+          crc32c = crc32c_update(crc32c, chunk)
         }
         match file {
           Some(file) => {
@@ -851,8 +882,11 @@ async fn RequestBody::receive(
       size += chunk.length()
       md5.update(chunk)
       sha256.update(chunk)
-      if checksum_requested {
+      if crc32_requested {
         crc32 = crc32_update(crc32, chunk)
+      }
+      if crc32c_requested {
+        crc32c = crc32c_update(crc32c, chunk)
       }
       match file {
         Some(file) => {
@@ -883,5 +917,6 @@ async fn RequestBody::receive(
   self.md5 = @crypto.bytes_to_hex_string(md5.finalize())
   self.sha256 = @crypto.bytes_to_hex_string(sha256.finalize())
   self.crc32 = crc32_encoded(crc32)
+  self.crc32c = if crc32c_requested { crc32c_encoded(crc32c) } else { "" }
   true
 }

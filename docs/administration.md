@@ -41,11 +41,14 @@ Unfinished event journals and staged queue entries require server recovery first
 Version checks validate bucket settings, version records, unique IDs and ordering,
 historical content, and consistency between the latest version and current cache.
 New object and version records include SHA-256, including completed multipart
-content. Checks and backups validate it against stored bytes. Legacy single-part
-content retains MD5 ETag checking; legacy multipart content without SHA-256
-produces an explicit warning. Backup archives also carry per-file SHA-256.
+content. When the client declares CRC32, CRC32C or SHA256, records also preserve
+the checksum value and `FULL_OBJECT`/`COMPOSITE` type for later S3 responses.
+Checks and backups validate both the stored SHA-256 and object-checksum fields.
+Legacy single-part content retains MD5 ETag checking; legacy multipart content
+without SHA-256 produces an explicit warning. Backup archives also carry
+per-file SHA-256.
 Completed multipart objects and versions store bounded part sidecars. Checks
-validate their ETag, ordering, count, size and optional CRC32/SHA256 checksums;
+validate their ETag, ordering, count, size and optional CRC32/CRC32C/SHA256 checksums;
 backups preserve them. Legacy multipart content without part metadata warns but
 remains readable.
 Partially written upload artifacts are preserved and reported as warnings.

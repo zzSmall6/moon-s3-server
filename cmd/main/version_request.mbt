@@ -6,6 +6,7 @@ struct ObjectSnapshot {
   user_metadata : String
   http_metadata : ObjectHttpMetadata
   sha256 : String
+  object_checksum : ObjectChecksum
   tag_count : Int32
   modified : Int64
 }
@@ -150,6 +151,7 @@ async fn open_versioned_read(
     user_metadata: version.user_metadata,
     http_metadata: version.http_metadata,
     sha256: version.sha256,
+    object_checksum: version.object_checksum,
     tag_count: tags_values(version.tags).length(),
     modified: version.modified,
   })

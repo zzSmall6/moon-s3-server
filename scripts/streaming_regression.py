@@ -18,6 +18,15 @@ from operations_regression import PROJECT, free_port, running
 from s3_client import ClientError, S3Client, object_path, signing_headers
 
 
+def crc32c_value(body):
+    checksum = 0xffffffff
+    for byte in body:
+        checksum ^= byte
+        for _ in range(8):
+            checksum = (checksum >> 1) ^ 0x82f63b78 if checksum & 1 else checksum >> 1
+    return base64.b64encode((checksum ^ 0xffffffff).to_bytes(4, "big")).decode()
+
+
 def digest_headers(method, path, port, body, extra=None):
     return signing_headers(method, path, f"127.0.0.1:{port}", hashlib.sha256(body).hexdigest(),
                            extra or {}, ACCESS_KEY, SECRET_KEY, "us-east-1")
@@ -241,13 +250,20 @@ def safety(directory):
         assert response(pending(port, path, len(trailer_body),
                                 trailer_chunks("x-amz-checksum-crc32", crc32),
                                 trailer_headers, chunked=True))[0] == 200
-        assert client.request("GET", path)[1] == trailer_body
+        metadata, body = client.request("GET", path, headers={"x-amz-checksum-mode": "ENABLED"})
+        assert body == trailer_body
+        assert metadata["x-amz-checksum-crc32"] == crc32
+        assert metadata["x-amz-checksum-type"] == "FULL_OBJECT"
         trailer_headers = digest_headers("PUT", path, port, trailer_body, {
             "x-amz-trailer": "x-amz-checksum-sha256",
             "x-amz-sdk-checksum-algorithm": "SHA256"})
         assert response(pending(port, path, len(trailer_body),
                                 trailer_chunks("x-amz-checksum-sha256", sha256),
                                 trailer_headers, chunked=True))[0] == 200
+        metadata, body = client.request("GET", path, headers={"x-amz-checksum-mode": "ENABLED"})
+        assert body == trailer_body
+        assert metadata["x-amz-checksum-sha256"] == sha256
+        assert metadata["x-amz-checksum-type"] == "FULL_OBJECT"
         trailer_headers = digest_headers("PUT", path, port, trailer_body, {
             "x-amz-trailer": "x-amz-checksum-crc32",
             "x-amz-sdk-checksum-algorithm": "CRC32"})
@@ -259,11 +275,14 @@ def safety(directory):
                                 trailer_chunks("x-amz-checksum-crc32", crc32, present=False),
                                 trailer_headers, chunked=True))[0] == 400
         assert client.request("GET", path)[1] == trailer_body
-        unsupported = digest_headers("PUT", path, port, trailer_body, {
-            "x-amz-trailer": "x-amz-checksum-crc32c"})
+        crc32c = crc32c_value(trailer_body)
+        crc32c_headers = digest_headers("PUT", path, port, trailer_body, {
+            "x-amz-trailer": "x-amz-checksum-crc32c",
+            "x-amz-sdk-checksum-algorithm": "CRC32C"})
         assert response(pending(port, path, len(trailer_body),
-                                trailer_chunks("x-amz-checksum-crc32c", "AAAAAA=="),
-                                unsupported, chunked=True))[0] == 501
+                                trailer_chunks("x-amz-checksum-crc32c", crc32c),
+                                crc32c_headers, chunked=True))[0] == 200
+        assert client.request("GET", path)[1] == trailer_body
         malformed = digest_headers("PUT", path, port, trailer_body, {
             "x-amz-trailer": ",x-amz-checksum-crc32",
             "x-amz-sdk-checksum-algorithm": "CRC32"})
@@ -349,6 +368,7 @@ def safety(directory):
         assert client.request("GET", path)[1] == signed_body
         trailer_signed_body = b"signed aws-chunked trailer payload" * 100
         trailer_crc32 = base64.b64encode(zlib.crc32(trailer_signed_body).to_bytes(4, "big")).decode()
+        trailer_crc32c = crc32c_value(trailer_signed_body)
         trailer_sha256 = base64.b64encode(hashlib.sha256(trailer_signed_body).digest()).decode()
         trailer_headers = signed_trailer_headers(
             path, port, trailer_signed_body, "x-amz-checksum-crc32", "CRC32")
@@ -367,6 +387,17 @@ def safety(directory):
         sha_encoded = signed_aws_chunked_trailer_body(trailer_signed_body, sha_headers, sha_text)
         assert response(pending(port, path, len(sha_encoded), sha_encoded, sha_headers))[0] == 200
         assert client.request("GET", path)[1] == trailer_signed_body
+        crc32c_headers = signed_trailer_headers(
+            path, port, trailer_signed_body, "x-amz-checksum-crc32c", "CRC32C")
+        crc32c_text = f"x-amz-checksum-crc32c:{trailer_crc32c}\n".encode()
+        crc32c_encoded = signed_aws_chunked_trailer_body(
+            trailer_signed_body, crc32c_headers, crc32c_text)
+        assert response(pending(
+            port, path, len(crc32c_encoded), crc32c_encoded, crc32c_headers))[0] == 200
+        metadata, body = client.request("GET", path, headers={"x-amz-checksum-mode": "ENABLED"})
+        assert body == trailer_signed_body
+        assert metadata["x-amz-checksum-crc32c"] == trailer_crc32c
+        assert metadata["x-amz-checksum-type"] == "FULL_OBJECT"
         bad_checksum_text = b"x-amz-checksum-crc32:AAAAAA==\n"
         bad_checksum = signed_aws_chunked_trailer_body(
             trailer_signed_body, trailer_headers, bad_checksum_text)

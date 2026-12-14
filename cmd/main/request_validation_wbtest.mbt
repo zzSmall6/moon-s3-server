@@ -37,6 +37,19 @@ test "CRC32 uses the S3 big endian Base64 representation" {
 }
 
 ///|
+test "CRC32C uses the S3 big endian Base64 representation" {
+  assert_eq(
+    crc32c_encoded(crc32c_update(0xffffffffU, b"123456789")),
+    "4waSgw==",
+  )
+  assert_eq(crc32c_encoded(crc32c_update(0xffffffffU, b"")), "AAAAAA==")
+  assert_eq(
+    crc32c_encoded(crc32c_update(crc32c_update(0xffffffffU, b"1234"), b"56789")),
+    "4waSgw==",
+  )
+}
+
+///|
 test "aws-chunked sizes are bounded hexadecimal frame lengths" {
   assert_eq(parse_aws_chunk_size("0"), Some(0L))
   assert_eq(parse_aws_chunk_size("1a"), Some(26L))

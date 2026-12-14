@@ -28,6 +28,17 @@ test "multipart completion XML accepts SDK layouts and validates structure" {
     ),
     Some([{ number: 1, etag, checksum_algorithm: "SHA256", checksum, }]),
   )
+  let crc32c = "CuoiEA=="
+  assert_eq(
+    parse_completed_parts(
+      "<CompleteMultipartUpload><Part><PartNumber>1</PartNumber><ETag>\"" +
+      etag +
+      "\"</ETag><ChecksumCRC32C>" +
+      crc32c +
+      "</ChecksumCRC32C></Part></CompleteMultipartUpload>",
+    ),
+    Some([{ number: 1, etag, checksum_algorithm: "CRC32C", checksum: crc32c, }]),
+  )
   for
     text in [
       "",
@@ -58,9 +69,17 @@ test "multipart completion XML accepts SDK layouts and validates structure" {
       "</ChecksumCRC32></Part></CompleteMultipartUpload>",
       "<CompleteMultipartUpload><Part><PartNumber>1</PartNumber><ETag>" +
       etag +
+      "</ETag><ChecksumCRC32C>" +
+      checksum +
+      "</ChecksumCRC32C></Part></CompleteMultipartUpload>",
+      "<CompleteMultipartUpload><Part><PartNumber>1</PartNumber><ETag>" +
+      etag +
       "</ETag><ChecksumSHA256>" +
       checksum +
       "</ChecksumSHA256><ChecksumCRC32>AAAAAA==</ChecksumCRC32></Part></CompleteMultipartUpload>",
+      "<CompleteMultipartUpload><Part><PartNumber>1</PartNumber><ETag>" +
+      etag +
+      "</ETag><ChecksumCRC32C>AAAAAA==</ChecksumCRC32C><ChecksumCRC32>AAAAAA==</ChecksumCRC32></Part></CompleteMultipartUpload>",
       "<!DOCTYPE x><CompleteMultipartUpload></CompleteMultipartUpload>",
     ] {
     assert_eq(parse_completed_parts(text), None)

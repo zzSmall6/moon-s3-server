@@ -11,6 +11,7 @@ struct ObjectVersion {
   acl : String
   http_metadata : ObjectHttpMetadata
   sha256 : String
+  object_checksum : ObjectChecksum
   modified : Int64
   size : Int64
 }
@@ -106,7 +107,8 @@ async fn object_versions(
         if ![
             "version-id", "order", "delete-marker", "etag", "content-type", "modified",
             "user-metadata", "sha256", "tags", "acl", "cache-control", "content-disposition",
-            "content-encoding", "content-language", "expires",
+            "content-encoding", "content-language", "expires", "checksum-algorithm",
+            "checksum-value", "checksum-type",
           ].contains(name) ||
           fields.contains(name) {
           raise Failure("Invalid or duplicate version field: \{record}")
@@ -122,7 +124,10 @@ async fn object_versions(
         (if fields.contains("content-disposition") { 1 } else { 0 }) -
         (if fields.contains("content-encoding") { 1 } else { 0 }) -
         (if fields.contains("content-language") { 1 } else { 0 }) -
-        (if fields.contains("expires") { 1 } else { 0 }) !=
+        (if fields.contains("expires") { 1 } else { 0 }) -
+        (if fields.contains("checksum-algorithm") { 1 } else { 0 }) -
+        (if fields.contains("checksum-value") { 1 } else { 0 }) -
+        (if fields.contains("checksum-type") { 1 } else { 0 }) !=
         6 {
         raise Failure("Incomplete version record: \{record}")
       }
@@ -145,6 +150,7 @@ async fn object_versions(
       let acl = stored_acl(text)
       let http_metadata = stored_object_http_metadata(text)
       let sha256 = stored_checksum(text)
+      let object_checksum = stored_object_checksum(text)
       if (
           marker == "true" &&
           (
@@ -156,6 +162,7 @@ async fn object_versions(
             !acl.is_empty() ||
             !object_http_metadata_record(http_metadata).is_empty() ||
             !sha256.is_empty() ||
+            !object_checksum.algorithm.is_empty() ||
             @fs.exists(parts_path)
           )
         ) ||
@@ -179,6 +186,7 @@ async fn object_versions(
         acl,
         http_metadata,
         sha256,
+        object_checksum,
         size,
       })
     }
@@ -214,6 +222,7 @@ async fn legacy_version(
     acl: stored_acl(text),
     http_metadata,
     sha256: stored_checksum(text),
+    object_checksum: stored_object_checksum(text),
     modified: file_modified(path),
     size,
   })
@@ -299,7 +308,8 @@ fn version_record(version : ObjectVersion) -> String {
   tags_record(version.tags) +
   acl_record(version.acl) +
   object_http_metadata_record(version.http_metadata) +
-  checksum_record(version.sha256)
+  checksum_record(version.sha256) +
+  object_checksum_record(version.object_checksum)
 }
 
 ///|
@@ -369,7 +379,8 @@ async fn refresh_current_version(
       tags_record(version.tags) +
       acl_record(version.acl) +
       object_http_metadata_record(version.http_metadata) +
-      checksum_record(version.sha256),
+      checksum_record(version.sha256) +
+      object_checksum_record(version.object_checksum),
       sync=Full,
     )
     @fs.rename(content + ".pending", content, replace=true)
@@ -422,11 +433,15 @@ async fn commit_version(
   tags~ : String = "",
   acl~ : String = "",
   http_metadata~ : ObjectHttpMetadata = empty_object_http_metadata(),
+  object_checksum~ : ObjectChecksum = empty_object_checksum(),
   parts~ : Array[ObjectPart] = [],
   marker~ : Bool = false,
   upload_id? : String,
   event_name~ : String = "ObjectCreated:Put",
 ) -> String {
+  if !valid_object_checksum(object_checksum) {
+    raise Failure("Invalid object checksum")
+  }
   import_legacy_version(config, bucket, key)
   let versions = object_versions(config, bucket, key)
   let order = if versions.is_empty() { 1L } else { versions[0].order + 1L }
@@ -476,6 +491,11 @@ async fn commit_version(
       ""
     } else {
       content_sha256(stage + "/content")
+    },
+    object_checksum: if marker {
+      empty_object_checksum()
+    } else {
+      object_checksum
     },
     modified,
     size: 0L,

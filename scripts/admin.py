@@ -26,6 +26,7 @@ MANIFEST_LIMIT = 16 * 1024 * 1024
 BLOCK_SIZE = 1024 * 1024
 HTTP_METADATA_FIELDS = ("cache-control", "content-disposition", "content-encoding",
                         "content-language", "expires")
+OBJECT_CHECKSUM_FIELDS = ("checksum-algorithm", "checksum-value", "checksum-type")
 
 
 class AdminError(Exception):
@@ -118,21 +119,38 @@ def scan(root):
     return entries
 
 
-def fields(path, expected, optional=()):
+def fields(path, expected, optional=(), object_checksum=True):
     require(path.stat().st_size <= 65536, f"Metadata is too large: {path.name}")
     text = path.read_text(encoding="utf-8")
     values = {}
+    extra_fields = (*OBJECT_CHECKSUM_FIELDS,) if object_checksum else ()
     for line in text.splitlines():
         if not line:
             continue
         name, separator, value = line.partition("=")
         require(separator and name in (*expected, *optional, "user-metadata", "sha256", "tags", "acl",
-                                       *HTTP_METADATA_FIELDS) and name not in values,
+                                       *HTTP_METADATA_FIELDS, *extra_fields) and name not in values,
                 f"Invalid metadata: {path.name}")
         values[name] = value
     require(set(expected) <= set(values), f"Missing metadata fields: {path.name}")
     if "sha256" in values:
         require(re.fullmatch(r"[0-9a-f]{64}", values["sha256"]), f"Invalid SHA-256: {path}")
+    present_checksum_fields = set(OBJECT_CHECKSUM_FIELDS) & set(values)
+    if object_checksum and present_checksum_fields:
+        require(present_checksum_fields == set(OBJECT_CHECKSUM_FIELDS),
+                f"Incomplete object checksum record: {path}")
+        algorithm = values["checksum-algorithm"]
+        checksum = values["checksum-value"]
+        require(algorithm in ("SHA256", "CRC32", "CRC32C")
+                and values["checksum-type"] in ("FULL_OBJECT", "COMPOSITE"),
+                f"Invalid object checksum record: {path}")
+        try:
+            decoded = base64.b64decode(checksum, validate=True)
+        except ValueError:
+            raise AdminError(f"Invalid object checksum value: {path}") from None
+        require(base64.b64encode(decoded).decode() == checksum
+                and len(decoded) == (32 if algorithm == "SHA256" else 4),
+                f"Invalid object checksum value: {path}")
     if "tags" in values:
         require(len(values["tags"].encode()) <= 32768, f"Tags record exceeds 32 KiB: {path}")
         tags = json.loads(values["tags"], object_pairs_hook=unique_json)
@@ -213,7 +231,7 @@ def validate_object_parts(path, etag, object_size):
         require(re.fullmatch(r"0|[1-9][0-9]*", size), f"Invalid object part size: {path}")
         if len(fields) == 5:
             algorithm, checksum = fields[3:]
-            require(algorithm in ("SHA256", "CRC32")
+            require(algorithm in ("SHA256", "CRC32", "CRC32C")
                     and not saw_plain
                     and (checksum_algorithm is None or checksum_algorithm == algorithm),
                     f"Invalid object part checksum algorithm: {path}")
@@ -524,9 +542,9 @@ def inspect_storage(root, entries):
                 manifest = name + "/manifest"
                 require(manifest in entries and entries[manifest]["kind"] == "file", f"Missing upload manifest: {name}")
                 values = fields(root / manifest, ("key", "content-type", "initiated"),
-                                optional=("checksum-algorithm",))
+                                optional=("checksum-algorithm",), object_checksum=False)
                 require(valid_key(values["key"]) and re.fullmatch(r"[0-9]+", values["initiated"]), f"Invalid upload manifest: {name}")
-                require(values.get("checksum-algorithm", "") in ("", "SHA256", "CRC32"),
+                require(values.get("checksum-algorithm", "") in ("", "SHA256", "CRC32", "CRC32C"),
                         f"Invalid upload checksum algorithm: {name}")
                 uploads += 1
             else:
@@ -570,6 +588,7 @@ def inspect_storage(root, entries):
                 require(content not in entries and not values["etag"] and not values["content-type"]
                         and not values.get("user-metadata") and not values.get("sha256")
                         and not values.get("tags") and not values.get("acl")
+                        and not any(values.get(field) for field in OBJECT_CHECKSUM_FIELDS)
                         and parts_path not in entries
                         and not any(values.get(field) for field in HTTP_METADATA_FIELDS),
                         f"Invalid delete marker data: {version_path}")

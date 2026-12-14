@@ -21,9 +21,9 @@ from operations_regression import PROJECT, free_port, running
 LOCK = json.loads((PROJECT / "scripts/compatibility-lock.json").read_text())
 
 
-def run(command, environment=None, cwd=None, timeout=120):
+def run(command, environment=None, cwd=None, timeout=120, stdin=None):
     result = subprocess.run([str(argument) for argument in command], env=environment,
-                            cwd=cwd, capture_output=True, timeout=timeout)
+                            cwd=cwd, input=stdin, capture_output=True, timeout=timeout)
     if result.returncode:
         raise AssertionError(f"{command[0]} {command[1:]} failed:\n"
                              + result.stdout.decode(errors="replace")
@@ -104,6 +104,12 @@ def aws_checks(binary, directory, endpoint, environment):
     run(aws + ["s3api", "complete-multipart-upload"] + options + ["--multipart-upload", json.dumps({"Parts": [{"ETag": part["ETag"], "PartNumber": 1}]})], environment)
     run(aws + ["s3api", "get-object", "--bucket", "aws-compat", "--key", "multipart.bin", directory / "multipart.bin"], environment)
     assert (directory / "multipart.bin").read_bytes() == source.read_bytes()
+    checksum_source = directory / "checksum-source.bin"
+    checksum_source.write_bytes(bytes(range(256)) * 81920)
+    run(aws + ["s3", "cp", checksum_source, "s3://aws-compat/crc32c.bin",
+               "--checksum-algorithm", "CRC32C"], environment)
+    run(aws + ["s3", "cp", "s3://aws-compat/crc32c.bin", directory / "crc32c-download.bin"], environment)
+    assert (directory / "crc32c-download.bin").read_bytes() == checksum_source.read_bytes()
     attributes = json.loads(run(aws + ["s3api", "get-object-attributes", "--bucket", "aws-compat",
                                        "--key", "multipart.bin", "--object-attributes",
                                        "ETag", "ObjectParts", "ObjectSize"], environment))
@@ -111,7 +117,8 @@ def aws_checks(binary, directory, endpoint, environment):
     assert attributes["ObjectParts"]["TotalPartsCount"] == 1
     assert attributes["ObjectParts"]["Parts"] == [{"PartNumber": 1, "Size": source.stat().st_size}]
     run(aws + ["s3api", "delete-objects", "--bucket", "aws-compat", "--delete",
-               json.dumps({"Objects": [{"Key": key}, {"Key": "copy.bin"}, {"Key": "multipart.bin"}]})], environment)
+               json.dumps({"Objects": [{"Key": key}, {"Key": "copy.bin"}, {"Key": "multipart.bin"},
+                                       {"Key": "crc32c.bin"}]})], environment)
     listing = json.loads(run(aws + ["s3api", "list-objects-v2", "--bucket", "aws-compat"], environment))
     assert not listing.get("Contents")
     run(aws + ["s3api", "delete-bucket", "--bucket", "aws-compat"], environment)
@@ -125,25 +132,36 @@ def mc_checks(binary, directory, endpoint, environment):
     run(mc + ["mb", "moon/mc-compat"], environment)
     source = directory / "mc-source.bin"
     source.write_bytes(bytes(range(256)) * 4097)
+    multipart_source = directory / "mc-multipart-source.bin"
+    multipart_source.write_bytes(bytes(range(256)) * 81920)
     key = "folder/space + 中文.bin"
     target = f"moon/mc-compat/{key}"
     run(mc + ["cp", "--disable-multipart", source, target], environment)
     assert run(mc + ["cat", target], environment) == source.read_bytes()
-    for algorithm in ["CRC32", "SHA256"]:
+    run(mc + ["cp", multipart_source, "moon/mc-compat/multipart.bin"], environment)
+    assert run(mc + ["cat", "moon/mc-compat/multipart.bin"], environment) == multipart_source.read_bytes()
+    pipe_payload = b"mc pipe payload\n" * 4096
+    run(mc + ["pipe", "moon/mc-compat/pipe.bin"], environment, stdin=pipe_payload)
+    assert run(mc + ["cat", "moon/mc-compat/pipe.bin"], environment) == pipe_payload
+    for algorithm in ["CRC32", "CRC32C", "SHA256"]:
         checksum_target = f"moon/mc-compat/checksum-{algorithm.lower()}.bin"
         run(mc + ["cp", "--disable-multipart", "--checksum", algorithm, source, checksum_target], environment)
         assert run(mc + ["cat", checksum_target], environment) == source.read_bytes()
         run(mc + ["stat", checksum_target], environment)
         run(mc + ["rm", checksum_target], environment)
+    run(mc + ["cp", "--checksum", "CRC32C", multipart_source,
+              "moon/mc-compat/checksum-crc32c-multipart.bin"], environment)
+    assert run(mc + ["cat", "moon/mc-compat/checksum-crc32c-multipart.bin"], environment) == multipart_source.read_bytes()
+    run(mc + ["rm", "moon/mc-compat/checksum-crc32c-multipart.bin"], environment)
     run(mc + ["cp", target, "moon/mc-compat/copy.bin"], environment)
     assert run(mc + ["cat", "moon/mc-compat/copy.bin"], environment) == source.read_bytes()
     listing = run(mc + ["ls", "--recursive", "moon/mc-compat"], environment).decode()
-    assert key in listing and "copy.bin" in listing
+    assert key in listing and "copy.bin" in listing and "multipart.bin" in listing and "pipe.bin" in listing
     run(mc + ["stat", target], environment)
     run(mc + ["cp", target, directory / "mc-download.bin"], environment)
     assert (directory / "mc-download.bin").read_bytes() == source.read_bytes()
     run(mc + ["rm", target], environment)
-    run(mc + ["rm", "moon/mc-compat/copy.bin"], environment)
+    run(mc + ["rm", "moon/mc-compat/copy.bin", "moon/mc-compat/multipart.bin", "moon/mc-compat/pipe.bin"], environment)
     run(mc + ["rb", "moon/mc-compat"], environment)
 
 

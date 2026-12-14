@@ -1,5 +1,27 @@
 # Unreleased
 
+## Object checksum persistence
+
+- PUT, CopyObject and multipart completion now persist the declared checksum
+  algorithm, Base64 value and `FULL_OBJECT` or `COMPOSITE` type with the object
+  and its historical versions. GET/HEAD checksum mode and GetObjectAttributes
+  return the persisted algorithm and type. Records without these fields retain
+  the existing full-object SHA-256 fallback.
+- Offline checks, backups and restores validate and preserve the new fields.
+
+## P2 CRC32C and multipart clients
+
+- CRC32C request checksums are verified from headers and unsigned or SigV4
+  signed trailers, with the same S3 big-endian Base64 representation as CRC32.
+- Multipart initiation, UploadPart, UploadPartCopy, ListParts, Complete and
+  ObjectParts support CRC32C. Complete validates supplied part checksums and a
+  composite completion checksum, then returns the composite checksum.
+- Pinned MinIO `mc` now completes default multipart `cp`, `pipe` stdin uploads,
+  and `cp --checksum CRC32C` over both TLS and plain HTTP. The compatibility
+  harness covers a 20 MiB multipart file, stdin pipe, CRC32/CRC32C/SHA256
+  single-part uploads and CRC32C multipart.
+- Offline storage inspection accepts and preserves CRC32C multipart records.
+
 ## P1 client compatibility
 
 - Presigned object DELETE joins GET/HEAD/PUT; CopyObject accepts CRC32/SHA256
@@ -18,19 +40,20 @@
 - `STREAMING-AWS4-HMAC-SHA256-PAYLOAD` signed chunks are verified through the
   seed-to-final signature chain, enabling MinIO `mc` uploads over plain HTTP.
 - `STREAMING-AWS4-HMAC-SHA256-PAYLOAD-TRAILER` verifies both the chunk chain
-  and `x-amz-trailer-signature`. Pinned `mc cp --checksum CRC32|SHA256` over
+  and `x-amz-trailer-signature`. Pinned `mc cp --checksum CRC32|CRC32C|SHA256` over
   plain HTTP and a real `minio-go` round trip exercise signed trailers. TLS
-  checksum uploads remain covered by the same `mc` suite. Checksum algorithms
-  other than CRC32/SHA-256 remain outside the compatibility boundary.
+  checksum uploads remain covered by the same `mc` suite. Other checksum
+  algorithms remain outside the compatibility boundary.
 
 ## Multipart part checksums
 
-- Initiate accepts `x-amz-checksum-algorithm: CRC32|SHA256`. UploadPart returns
-  the matching checksum header; ListParts, CopyPart and ObjectParts report
-  per-part checksums; Complete validates checksum entries against stored parts.
+- Initiate accepts `x-amz-checksum-algorithm: CRC32|CRC32C|SHA256`. UploadPart
+  returns the matching checksum header; ListParts, CopyPart and ObjectParts
+  report per-part checksums; Complete validates checksum entries and a supplied
+  composite checksum against stored parts.
 - Part metadata records remain compatible with older three-column rows and are
-  bounded at 2 MiB. Composite multipart object checksums are not implemented;
-  GetObjectAttributes continues to report the stored full-object SHA-256.
+  bounded at 2 MiB. Completion returns and persists the composite checksum for
+  later checksum-mode and GetObjectAttributes responses.
 
 # v0.1.4
 

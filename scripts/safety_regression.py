@@ -88,6 +88,9 @@ def storage_safety(directory):
         error(call("PUT", path, b"bad", {"x-amz-checksum-crc32": "AAAAAA=="}), 400, "BadDigest")
         error(call("PUT", path, b"bad", {"x-amz-sdk-checksum-algorithm": "CRC32"}), 400, "BadDigest")
         assert call("PUT", "/safety-bucket/crc32", b"123456789", {"x-amz-checksum-crc32": "y/Q5Jg=="})[0] == 200
+        error(call("PUT", path, b"bad", {"x-amz-checksum-crc32c": "AAAAAA=="}), 400, "BadDigest")
+        error(call("PUT", path, b"bad", {"x-amz-sdk-checksum-algorithm": "CRC32C"}), 400, "BadDigest")
+        assert call("PUT", "/safety-bucket/crc32c", b"123456789", {"x-amz-checksum-crc32c": "4waSgw=="})[0] == 200
         assert call("GET", path, headers={"x-amz-checksum-mode": "ENABLED"})[2] == original
         error(call("PUT", path, b"bad", {"x-amz-checksum-mode": "ENABLED"}), 501, "NotImplemented")
         etag = call("HEAD", path)[1]["ETag"]

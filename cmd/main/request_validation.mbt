@@ -186,6 +186,7 @@ fn unsupported_headers(request : @http.Request) -> Bool {
     (
       name.has_prefix("x-amz-checksum-") &&
       name != "x-amz-checksum-crc32" &&
+      name != "x-amz-checksum-crc32c" &&
       name != "x-amz-checksum-sha256" &&
       name != "x-amz-checksum-algorithm" &&
       !(name == "x-amz-checksum-mode" &&
@@ -195,11 +196,13 @@ fn unsupported_headers(request : @http.Request) -> Bool {
     (
       name == "x-amz-checksum-algorithm" &&
       header(request.headers, name) != "CRC32" &&
+      header(request.headers, name) != "CRC32C" &&
       header(request.headers, name) != "SHA256"
     ) ||
     (
       name == "x-amz-sdk-checksum-algorithm" &&
       header(request.headers, name) != "CRC32" &&
+      header(request.headers, name) != "CRC32C" &&
       header(request.headers, name) != "SHA256"
     ) ||
     name.has_prefix("x-amz-object-lock-") ||
@@ -212,7 +215,9 @@ fn unsupported_headers(request : @http.Request) -> Bool {
       (match parsed_trailer_names(request) {
         Some(names) =>
           names.any(name => {
-            name != "x-amz-checksum-crc32" && name != "x-amz-checksum-sha256"
+            name != "x-amz-checksum-crc32" &&
+            name != "x-amz-checksum-crc32c" &&
+            name != "x-amz-checksum-sha256"
           })
         None => false
       })

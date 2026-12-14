@@ -140,22 +140,24 @@ proxy. Upload part sizes must fit the configured request limit. Use
 
 Unsupported S3 subresources (including lifecycle, website, replication, object
 lock/retention and encryption configuration), encryption and checksum
-algorithms other than CRC32/SHA-256 receive 501 without changing objects.
+algorithms other than CRC32/CRC32C/SHA-256 receive 501 without changing objects.
 Custom metadata follows the [2 KiB ASCII profile](metadata.md).
 Unknown query parameters are rejected; `x-id` is accepted for SDK operation IDs.
 Content-MD5 is validated: malformed digests receive InvalidDigest and mismatches
 receive BadDigest. Object keys and query strings require valid percent encoding
 and UTF-8.
-Request CRC32 uses the Base64 big-endian digest and is verified when present,
-including SDK-generated checksums on CORS and policy requests. For body-bearing
-requests, a CRC32 or SHA-256 algorithm declaration requires its matching digest.
-CRC32 and SHA-256 trailers are accepted for unsigned and SigV4-signed
+Request CRC32 and CRC32C use the Base64 big-endian digest and are verified when
+present, including SDK-generated checksums on CORS and policy requests. For
+body-bearing requests, a CRC32, CRC32C or SHA-256 algorithm declaration requires
+its matching digest. These trailers are accepted for unsigned and SigV4-signed
 `aws-chunked` uploads. Signed chunks are verified through the seed-to-final
 signature chain; signed trailers additionally verify `x-amz-trailer-signature`
 over the received trailer text. Decoded lengths are checked in every mode.
-Read requests may ask for `ChecksumMode=ENABLED`; the stored full-object
-SHA-256 is returned as `x-amz-checksum-sha256` on full GET/HEAD responses
-when available and omitted from partial responses.
+Read requests may ask for `ChecksumMode=ENABLED`; full GET/HEAD responses
+return the persisted upload checksum as `x-amz-checksum-crc32`,
+`x-amz-checksum-crc32c` or `x-amz-checksum-sha256` together with
+`x-amz-checksum-type`. Objects without an explicit checksum fall back to the
+stored full-object SHA-256. Checksums are omitted from partial responses.
 
 Object PUT, CopyObject, DELETE and multipart completion support If-Match and
 If-None-Match under the mutation lock. If-Match accepts strong ETags or `*`;

@@ -38,8 +38,11 @@ throughput guarantees.
 New PUT, CopyObject and completed multipart objects persist a lowercase SHA-256
 in the same metadata transaction as the payload. Historical versions and current
 version caches preserve it. Public S3 ETags retain their existing MD5/multipart
-semantics. The checksum is an internal at-rest integrity field, not a new S3
-checksum negotiation mode.
+semantics. This at-rest SHA-256 is separate from the client-declared object
+checksum. When a PUT, CopyObject or completed multipart upload declares CRC32,
+CRC32C or SHA256, its Base64 value and `FULL_OBJECT`/`COMPOSITE` type are stored
+alongside the object and returned by checksum mode and `GetObjectAttributes`.
+Objects without a declared checksum retain the SHA-256 response fallback.
 
 Stop the service before checking storage:
 

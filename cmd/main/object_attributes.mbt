@@ -226,13 +226,26 @@ async fn handle_object_attributes(
   if attributes.contains("etag") {
     xml += "<ETag>\"" + version.etag + "\"</ETag>"
   }
-  if attributes.contains("checksum") && !version.sha256.is_empty() {
-    match sha256_base64(version.sha256) {
-      Some(checksum) =>
-        xml += "<Checksum><ChecksumSHA256>" +
-          checksum +
-          "</ChecksumSHA256><ChecksumType>FULL_OBJECT</ChecksumType></Checksum>"
-      None => ()
+  if attributes.contains("checksum") {
+    if !version.object_checksum.value.is_empty() {
+      let name = object_checksum_xml_name(version.object_checksum.algorithm)
+      xml += "<Checksum><" +
+        name +
+        ">" +
+        version.object_checksum.value +
+        "</" +
+        name +
+        "><ChecksumType>" +
+        version.object_checksum.checksum_type +
+        "</ChecksumType></Checksum>"
+    } else if !version.sha256.is_empty() {
+      match sha256_base64(version.sha256) {
+        Some(checksum) =>
+          xml += "<Checksum><ChecksumSHA256>" +
+            checksum +
+            "</ChecksumSHA256><ChecksumType>FULL_OBJECT</ChecksumType></Checksum>"
+        None => ()
+      }
     }
   }
   if attributes.contains("objectparts") {
@@ -261,6 +274,8 @@ async fn handle_object_attributes(
       if !part.checksum.is_empty() {
         let name = if part.checksum_algorithm == "SHA256" {
           "ChecksumSHA256"
+        } else if part.checksum_algorithm == "CRC32C" {
+          "ChecksumCRC32C"
         } else {
           "ChecksumCRC32"
         }

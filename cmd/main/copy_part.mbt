@@ -214,6 +214,7 @@ async fn copy_part(
   let digest = @crypto.MD5::new()
   let sha256 = @crypto.SHA256::new()
   let mut crc32 = 0xffffffffU
+  let mut crc32c = 0xffffffffU
   let mut copied = 0L
   while copied < size {
     let count = if size - copied > 65536L {
@@ -230,6 +231,8 @@ async fn copy_part(
       sha256.update(chunk)
     } else if upload.checksum_algorithm == "CRC32" {
       crc32 = crc32_update(crc32, chunk)
+    } else if upload.checksum_algorithm == "CRC32C" {
+      crc32c = crc32c_update(crc32c, chunk)
     }
     destination.write(chunk)
     copied += count.to_int64()
@@ -253,6 +256,8 @@ async fn copy_part(
     @base64.encode(Bytes::from_array(sha256.finalize()).clamped_view())
   } else if upload.checksum_algorithm == "CRC32" {
     crc32_encoded(crc32)
+  } else if upload.checksum_algorithm == "CRC32C" {
+    crc32c_encoded(crc32c)
   } else {
     ""
   }
@@ -260,6 +265,8 @@ async fn copy_part(
     ""
   } else if upload.checksum_algorithm == "SHA256" {
     "<ChecksumSHA256>" + checksum + "</ChecksumSHA256>"
+  } else if upload.checksum_algorithm == "CRC32C" {
+    "<ChecksumCRC32C>" + checksum + "</ChecksumCRC32C>"
   } else {
     "<ChecksumCRC32>" + checksum + "</ChecksumCRC32>"
   }
