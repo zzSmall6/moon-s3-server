@@ -27,6 +27,19 @@ BLOCK_SIZE = 1024 * 1024
 HTTP_METADATA_FIELDS = ("cache-control", "content-disposition", "content-encoding",
                         "content-language", "expires")
 OBJECT_CHECKSUM_FIELDS = ("checksum-algorithm", "checksum-value", "checksum-type")
+CHECKSUM_LENGTHS = {"SHA256": 32, "CRC32": 4, "CRC32C": 4, "CRC64NVME": 8}
+OBJECT_CHECKSUM_TYPES = {
+    "SHA256": ("FULL_OBJECT", "COMPOSITE"),
+    "CRC32": ("FULL_OBJECT", "COMPOSITE"),
+    "CRC32C": ("FULL_OBJECT", "COMPOSITE"),
+    "CRC64NVME": ("FULL_OBJECT",),
+}
+MULTIPART_CHECKSUM_TYPES = {
+    "SHA256": ("COMPOSITE",),
+    "CRC32": ("FULL_OBJECT", "COMPOSITE"),
+    "CRC32C": ("FULL_OBJECT", "COMPOSITE"),
+    "CRC64NVME": ("FULL_OBJECT",),
+}
 
 
 class AdminError(Exception):
@@ -141,15 +154,15 @@ def fields(path, expected, optional=(), object_checksum=True):
                 f"Incomplete object checksum record: {path}")
         algorithm = values["checksum-algorithm"]
         checksum = values["checksum-value"]
-        require(algorithm in ("SHA256", "CRC32", "CRC32C")
-                and values["checksum-type"] in ("FULL_OBJECT", "COMPOSITE"),
+        require(algorithm in CHECKSUM_LENGTHS
+                and values["checksum-type"] in OBJECT_CHECKSUM_TYPES[algorithm],
                 f"Invalid object checksum record: {path}")
         try:
             decoded = base64.b64decode(checksum, validate=True)
         except ValueError:
             raise AdminError(f"Invalid object checksum value: {path}") from None
         require(base64.b64encode(decoded).decode() == checksum
-                and len(decoded) == (32 if algorithm == "SHA256" else 4),
+                and len(decoded) == CHECKSUM_LENGTHS[algorithm],
                 f"Invalid object checksum value: {path}")
     if "tags" in values:
         require(len(values["tags"].encode()) <= 32768, f"Tags record exceeds 32 KiB: {path}")
@@ -231,7 +244,7 @@ def validate_object_parts(path, etag, object_size):
         require(re.fullmatch(r"0|[1-9][0-9]*", size), f"Invalid object part size: {path}")
         if len(fields) == 5:
             algorithm, checksum = fields[3:]
-            require(algorithm in ("SHA256", "CRC32", "CRC32C")
+            require(algorithm in CHECKSUM_LENGTHS
                     and not saw_plain
                     and (checksum_algorithm is None or checksum_algorithm == algorithm),
                     f"Invalid object part checksum algorithm: {path}")
@@ -240,7 +253,7 @@ def validate_object_parts(path, etag, object_size):
             except ValueError:
                 raise AdminError(f"Invalid object part checksum: {path}")
             require(base64.b64encode(decoded).decode() == checksum
-                    and len(decoded) == (32 if algorithm == "SHA256" else 4),
+                    and len(decoded) == CHECKSUM_LENGTHS[algorithm],
                     f"Invalid object part checksum: {path}")
             checksum_algorithm = algorithm
         else:
@@ -542,10 +555,15 @@ def inspect_storage(root, entries):
                 manifest = name + "/manifest"
                 require(manifest in entries and entries[manifest]["kind"] == "file", f"Missing upload manifest: {name}")
                 values = fields(root / manifest, ("key", "content-type", "initiated"),
-                                optional=("checksum-algorithm",), object_checksum=False)
+                                optional=("checksum-algorithm", "checksum-type"), object_checksum=False)
                 require(valid_key(values["key"]) and re.fullmatch(r"[0-9]+", values["initiated"]), f"Invalid upload manifest: {name}")
-                require(values.get("checksum-algorithm", "") in ("", "SHA256", "CRC32", "CRC32C"),
+                checksum_algorithm = values.get("checksum-algorithm", "")
+                checksum_type = values.get("checksum-type", "")
+                require(checksum_algorithm in ("", *CHECKSUM_LENGTHS),
                         f"Invalid upload checksum algorithm: {name}")
+                require(not checksum_type
+                        or (checksum_algorithm and checksum_type in MULTIPART_CHECKSUM_TYPES[checksum_algorithm]),
+                        f"Invalid upload checksum type: {name}")
                 uploads += 1
             else:
                 require(record["kind"] == "file", f"Expected an upload file: {name}")

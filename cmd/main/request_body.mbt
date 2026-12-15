@@ -8,6 +8,7 @@ struct RequestBody {
   mut sha256 : String
   mut crc32 : String
   mut crc32c : String
+  mut crc64nvme : String
   trailers : Map[@http.CaseInsensitiveString, String]
 }
 
@@ -42,6 +43,7 @@ fn RequestBody::new(
     sha256: "",
     crc32: "",
     crc32c: "",
+    crc64nvme: "",
     trailers: Map([]),
   }
 }
@@ -223,6 +225,60 @@ fn crc32c_encoded(checksum : UInt32) -> String {
 }
 
 ///|
+fn crc64_update(checksum : UInt64, body : Bytes, polynomial : UInt64) -> UInt64 {
+  let mut checksum = checksum
+  for byte in body {
+    checksum = checksum ^ byte.to_uint64()
+    for _ in 0..<8 {
+      checksum = if (checksum & 1UL) == 1UL {
+        (checksum >> 1) ^ polynomial
+      } else {
+        checksum >> 1
+      }
+    }
+  }
+  checksum
+}
+
+///|
+fn crc64nvme_update(checksum : UInt64, body : Bytes) -> UInt64 {
+  crc64_update(checksum, body, 0x9a6c9329ac4bc9b5UL)
+}
+
+///|
+fn crc64_encoded(checksum : UInt64) -> String {
+  let checksum = checksum ^ 0xffffffffffffffffUL
+  @base64.encode(
+    Bytes::from_array([
+      (checksum >> 56).to_byte(),
+      (checksum >> 48).to_byte(),
+      (checksum >> 40).to_byte(),
+      (checksum >> 32).to_byte(),
+      (checksum >> 24).to_byte(),
+      (checksum >> 16).to_byte(),
+      (checksum >> 8).to_byte(),
+      checksum.to_byte(),
+    ]).clamped_view(),
+  )
+}
+
+///|
+fn crc64nvme_encoded(checksum : UInt64) -> String {
+  crc64_encoded(checksum)
+}
+
+///|
+fn checksum_requested(
+  request : @http.Request,
+  header_name : String,
+  algorithm : String,
+) -> Bool {
+  request.headers.contains(@http.CaseInsensitiveString(header_name)) ||
+  header(request.headers, "x-amz-sdk-checksum-algorithm") == algorithm ||
+  declared_trailer_names(request).contains(header_name)
+}
+
+///|
 async fn RequestBody::receive(
   self : RequestBody,
   config : Config,
@@ -268,16 +324,15 @@ async fn RequestBody::receive(
   }
   let md5 = @crypto.MD5::new()
   let sha256 = @crypto.SHA256::new()
-  let crc32_requested = request.headers.contains(
-      @http.CaseInsensitiveString("x-amz-checksum-crc32"),
-    ) ||
-    header(request.headers, "x-amz-sdk-checksum-algorithm") == "CRC32" ||
-    declared_trailer_names(request).contains("x-amz-checksum-crc32")
-  let crc32c_requested = request.headers.contains(
-      @http.CaseInsensitiveString("x-amz-checksum-crc32c"),
-    ) ||
-    header(request.headers, "x-amz-sdk-checksum-algorithm") == "CRC32C" ||
-    declared_trailer_names(request).contains("x-amz-checksum-crc32c")
+  let crc32_requested = checksum_requested(
+    request, "x-amz-checksum-crc32", "CRC32",
+  )
+  let crc32c_requested = checksum_requested(
+    request, "x-amz-checksum-crc32c", "CRC32C",
+  )
+  let crc64nvme_requested = checksum_requested(
+    request, "x-amz-checksum-crc64nvme", "CRC64NVME",
+  )
   let signed_chunks = signed_aws_chunked_upload(request)
   let signed_trailer = signed_aws_chunked_trailer(request)
   let mut chunk_signing_key : FixedArray[Byte] = []
@@ -336,6 +391,7 @@ async fn RequestBody::receive(
   }
   let mut crc32 = 0xffffffffU
   let mut crc32c = 0xffffffffU
+  let mut crc64nvme = 0xffffffffffffffffUL
   let buffer = Buffer()
   let mut size = 0
   if valid_aws_chunked_upload(request) {
@@ -755,6 +811,9 @@ async fn RequestBody::receive(
         if crc32c_requested {
           crc32c = crc32c_update(crc32c, chunk)
         }
+        if crc64nvme_requested {
+          crc64nvme = crc64nvme_update(crc64nvme, chunk)
+        }
         match file {
           Some(file) => {
             if !check_upload_disk(config, chunk.length().to_int64(), conn) {
@@ -888,6 +947,9 @@ async fn RequestBody::receive(
       if crc32c_requested {
         crc32c = crc32c_update(crc32c, chunk)
       }
+      if crc64nvme_requested {
+        crc64nvme = crc64nvme_update(crc64nvme, chunk)
+      }
       match file {
         Some(file) => {
           if !check_upload_disk(config, chunk.length().to_int64(), conn) {
@@ -916,7 +978,12 @@ async fn RequestBody::receive(
   }
   self.md5 = @crypto.bytes_to_hex_string(md5.finalize())
   self.sha256 = @crypto.bytes_to_hex_string(sha256.finalize())
-  self.crc32 = crc32_encoded(crc32)
+  self.crc32 = if crc32_requested { crc32_encoded(crc32) } else { "" }
   self.crc32c = if crc32c_requested { crc32c_encoded(crc32c) } else { "" }
+  self.crc64nvme = if crc64nvme_requested {
+    crc64nvme_encoded(crc64nvme)
+  } else {
+    ""
+  }
   true
 }

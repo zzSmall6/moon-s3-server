@@ -87,6 +87,15 @@ fn parse_completed_parts(text : StringView) -> Array[CompletedPart]? {
         checksum = value.trim().to_owned()
         has_checksum = true
         fields = rest
+      } else if fields.trim().has_prefix("<ChecksumCRC64NVME>") && !has_checksum {
+        let (value, rest) = match xml_element(fields, "ChecksumCRC64NVME") {
+          Some(pair) => pair
+          None => return None
+        }
+        checksum_algorithm = "CRC64NVME"
+        checksum = value.trim().to_owned()
+        has_checksum = true
+        fields = rest
       } else if fields.trim().has_prefix("<ChecksumSHA256>") && !has_checksum {
         let (value, rest) = match xml_element(fields, "ChecksumSHA256") {
           Some(pair) => pair

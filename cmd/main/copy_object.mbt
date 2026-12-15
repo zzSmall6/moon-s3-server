@@ -323,6 +323,7 @@ async fn copy_object(
   let sha256 = @crypto.SHA256::new()
   let mut crc32 = 0xffffffffU
   let mut crc32c = 0xffffffffU
+  let mut crc64nvme = 0xffffffffffffffffUL
   while source.read_some(max_len=65536) is Some(chunk) {
     if !check_upload_disk(config, chunk.length().to_int64(), conn) {
       return
@@ -334,6 +335,8 @@ async fn copy_object(
       crc32 = crc32_update(crc32, chunk)
     } else if checksum_algorithm == "CRC32C" {
       crc32c = crc32c_update(crc32c, chunk)
+    } else if checksum_algorithm == "CRC64NVME" {
+      crc64nvme = crc64nvme_update(crc64nvme, chunk)
     }
     destination.write(chunk)
   }
@@ -345,6 +348,8 @@ async fn copy_object(
     crc32_encoded(crc32)
   } else if checksum_algorithm == "CRC32C" {
     crc32c_encoded(crc32c)
+  } else if checksum_algorithm == "CRC64NVME" {
+    crc64nvme_encoded(crc64nvme)
   } else {
     ""
   }
@@ -394,13 +399,16 @@ async fn copy_object(
     (if object_checksum.value.is_empty() {
       ""
     } else {
+      let name = object_checksum_xml_name(object_checksum.algorithm)
       "<" +
-      object_checksum_xml_name(object_checksum.algorithm) +
+      name +
       ">" +
       object_checksum.value +
       "</" +
-      object_checksum_xml_name(object_checksum.algorithm) +
-      ">"
+      name +
+      "><ChecksumType>" +
+      object_checksum.checksum_type +
+      "</ChecksumType>"
     }) +
     "</CopyObjectResult>",
     config.cors_origin,

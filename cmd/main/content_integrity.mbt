@@ -24,7 +24,10 @@ fn empty_object_checksum() -> ObjectChecksum {
 
 ///|
 fn valid_object_checksum_algorithm(algorithm : String) -> Bool {
-  algorithm == "SHA256" || algorithm == "CRC32" || algorithm == "CRC32C"
+  algorithm == "SHA256" ||
+  algorithm == "CRC32" ||
+  algorithm == "CRC32C" ||
+  algorithm == "CRC64NVME"
 }
 
 ///|
@@ -33,11 +36,39 @@ fn valid_object_checksum_type(checksum_type : String) -> Bool {
 }
 
 ///|
+fn valid_multipart_checksum_type(
+  algorithm : String,
+  checksum_type : String,
+) -> Bool {
+  if !valid_object_checksum_algorithm(algorithm) ||
+    !valid_object_checksum_type(checksum_type) {
+    false
+  } else if algorithm == "CRC64NVME" {
+    checksum_type == "FULL_OBJECT"
+  } else if algorithm == "SHA256" {
+    checksum_type == "COMPOSITE"
+  } else {
+    true
+  }
+}
+
+///|
+fn default_multipart_checksum_type(algorithm : String) -> String {
+  if algorithm == "CRC64NVME" {
+    "FULL_OBJECT"
+  } else {
+    "COMPOSITE"
+  }
+}
+
+///|
 fn valid_object_checksum_value(algorithm : String, value : String) -> Bool {
   let expected = if algorithm == "SHA256" {
     32
   } else if algorithm == "CRC32" || algorithm == "CRC32C" {
     4
+  } else if algorithm == "CRC64NVME" {
+    8
   } else {
     return false
   }
@@ -52,7 +83,8 @@ fn valid_object_checksum(checksum : ObjectChecksum) -> Bool {
   }
   valid_object_checksum_algorithm(checksum.algorithm) &&
   valid_object_checksum_value(checksum.algorithm, checksum.value) &&
-  valid_object_checksum_type(checksum.checksum_type)
+  valid_object_checksum_type(checksum.checksum_type) &&
+  (checksum.algorithm != "CRC64NVME" || checksum.checksum_type == "FULL_OBJECT")
 }
 
 ///|
@@ -122,9 +154,16 @@ fn object_checksum_xml_name(algorithm : String) -> String {
     "ChecksumSHA256"
   } else if algorithm == "CRC32C" {
     "ChecksumCRC32C"
+  } else if algorithm == "CRC64NVME" {
+    "ChecksumCRC64NVME"
   } else {
     "ChecksumCRC32"
   }
+}
+
+///|
+fn object_checksum_header_name(algorithm : String) -> String {
+  "x-amz-checksum-" + algorithm.to_lower()
 }
 
 ///|
@@ -135,6 +174,8 @@ fn bytes_object_checksum(algorithm : String, body : Bytes) -> String {
     bytes_crc32_base64(body)
   } else if algorithm == "CRC32C" {
     bytes_crc32c_base64(body)
+  } else if algorithm == "CRC64NVME" {
+    bytes_crc64nvme_base64(body)
   } else {
     ""
   }

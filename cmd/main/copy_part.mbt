@@ -215,6 +215,7 @@ async fn copy_part(
   let sha256 = @crypto.SHA256::new()
   let mut crc32 = 0xffffffffU
   let mut crc32c = 0xffffffffU
+  let mut crc64nvme = 0xffffffffffffffffUL
   let mut copied = 0L
   while copied < size {
     let count = if size - copied > 65536L {
@@ -233,6 +234,8 @@ async fn copy_part(
       crc32 = crc32_update(crc32, chunk)
     } else if upload.checksum_algorithm == "CRC32C" {
       crc32c = crc32c_update(crc32c, chunk)
+    } else if upload.checksum_algorithm == "CRC64NVME" {
+      crc64nvme = crc64nvme_update(crc64nvme, chunk)
     }
     destination.write(chunk)
     copied += count.to_int64()
@@ -258,17 +261,16 @@ async fn copy_part(
     crc32_encoded(crc32)
   } else if upload.checksum_algorithm == "CRC32C" {
     crc32c_encoded(crc32c)
+  } else if upload.checksum_algorithm == "CRC64NVME" {
+    crc64nvme_encoded(crc64nvme)
   } else {
     ""
   }
   let checksum_xml = if checksum.is_empty() {
     ""
-  } else if upload.checksum_algorithm == "SHA256" {
-    "<ChecksumSHA256>" + checksum + "</ChecksumSHA256>"
-  } else if upload.checksum_algorithm == "CRC32C" {
-    "<ChecksumCRC32C>" + checksum + "</ChecksumCRC32C>"
   } else {
-    "<ChecksumCRC32>" + checksum + "</ChecksumCRC32>"
+    let name = object_checksum_xml_name(upload.checksum_algorithm)
+    "<" + name + ">" + checksum + "</" + name + ">"
   }
   send_xml(
     conn,

@@ -34,6 +34,15 @@ def crc32c(data):
     return base64.b64encode((checksum ^ 0xffffffff).to_bytes(4, "big")).decode()
 
 
+def crc64nvme(data):
+    checksum = 0xffffffffffffffff
+    for byte in data:
+        checksum ^= byte
+        for _ in range(8):
+            checksum = (checksum >> 1) ^ 0x9a6c9329ac4bc9b5 if checksum & 1 else checksum >> 1
+    return base64.b64encode((checksum ^ 0xffffffffffffffff).to_bytes(8, "big")).decode()
+
+
 def rejected(call, status, code=None):
     try:
         call()
@@ -207,6 +216,36 @@ def main():
             rejected(lambda: client.request("PUT", "/controls-bucket/bad-crc32c", payload,
                                            {"x-amz-checksum-crc32c": crc32c(b"different")}),
                      400, "BadDigest")
+            crc64_digest = crc64nvme(payload)
+            client.request("PUT", "/controls-bucket/crc64nvme", payload,
+                           {"x-amz-checksum-crc64nvme": crc64_digest})
+            client.request("PUT", "/controls-bucket/crc64-algorithm", payload,
+                           {"x-amz-sdk-checksum-algorithm": "CRC64NVME",
+                            "x-amz-checksum-crc64nvme": crc64_digest})
+            rejected(lambda: client.request("PUT", "/controls-bucket/bad-crc64", payload,
+                                           {"x-amz-checksum-crc64nvme": crc64nvme(b"different")}),
+                     400, "BadDigest")
+            rejected(lambda: client.request("PUT", "/controls-bucket/missing-crc64", payload,
+                                           {"x-amz-sdk-checksum-algorithm": "CRC64NVME"}),
+                     400, "BadDigest")
+            rejected(lambda: client.request("PUT", "/controls-bucket/checksum-type", payload,
+                                           {"x-amz-checksum-type": "FULL_OBJECT"}),
+                     501, "NotImplemented")
+            crc64_head = client.request("HEAD", "/controls-bucket/crc64nvme",
+                                        headers={"x-amz-checksum-mode": "ENABLED"})[0]
+            assert crc64_head["x-amz-checksum-crc64nvme"] == crc64_digest
+            assert crc64_head["x-amz-checksum-type"] == "FULL_OBJECT"
+            crc64_metadata, crc64_body = client.request(
+                "GET", "/controls-bucket/crc64nvme",
+                headers={"x-amz-checksum-mode": "ENABLED"})
+            assert crc64_body == payload
+            assert crc64_metadata["x-amz-checksum-crc64nvme"] == crc64_digest
+            assert crc64_metadata["x-amz-checksum-type"] == "FULL_OBJECT"
+            sdk_crc64_head = client.request(
+                "HEAD", "/controls-bucket/crc64-algorithm",
+                headers={"x-amz-checksum-mode": "ENABLED"})[0]
+            assert sdk_crc64_head["x-amz-checksum-crc64nvme"] == crc64_digest
+            assert sdk_crc64_head["x-amz-checksum-type"] == "FULL_OBJECT"
             client.request("PUT", "/controls-bucket/standard-class", b"x", {"x-amz-storage-class": "STANDARD"})
             rejected(lambda: client.request("PUT", "/controls-bucket/glacier", b"x", {"x-amz-storage-class": "GLACIER"}),
                      501, "NotImplemented")
@@ -226,6 +265,11 @@ def main():
             metadata, document = client.xml("GET", crc_attributes, headers={
                 "x-amz-object-attributes": "Checksum"})
             assert document.findtext("{*}Checksum/{*}ChecksumCRC32C") == crc32c_digest
+            assert document.findtext("{*}Checksum/{*}ChecksumType") == "FULL_OBJECT"
+            crc64_attributes = object_path("controls-bucket", "crc64nvme", [("attributes", "")])
+            metadata, document = client.xml("GET", crc64_attributes, headers={
+                "x-amz-object-attributes": "Checksum"})
+            assert document.findtext("{*}Checksum/{*}ChecksumCRC64NVME") == crc64_digest
             assert document.findtext("{*}Checksum/{*}ChecksumType") == "FULL_OBJECT"
 
             # Policy status tracks the restricted public-read policy.
@@ -274,6 +318,10 @@ def main():
             crc_head = client.request("HEAD", "/controls-bucket/crc32c", headers={"x-amz-checksum-mode": "ENABLED"})[0]
             assert crc_head["x-amz-checksum-crc32c"] == crc32c_digest
             assert crc_head["x-amz-checksum-type"] == "FULL_OBJECT"
+            crc64_head = client.request("HEAD", "/controls-bucket/crc64nvme",
+                                        headers={"x-amz-checksum-mode": "ENABLED"})[0]
+            assert crc64_head["x-amz-checksum-crc64nvme"] == crc64_digest
+            assert crc64_head["x-amz-checksum-type"] == "FULL_OBJECT"
             _, tagged = client.xml("GET", "/controls-bucket?tagging")
             assert tagged.findall("{*}TagSet/{*}Tag") == []
             client.request("DELETE", "/controls-bucket?tagging")

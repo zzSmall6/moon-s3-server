@@ -1,5 +1,9 @@
 # Delivery acceptance
 
+The [checksum acceptance record](checksum-acceptance.md) covers source `194a178`,
+including persisted object checksums, CRC32C multipart clients and pinned
+external-client evidence.
+
 The [P1 acceptance record](p1-acceptance.md) covers source `c01bb96`, including
 presigned DELETE, default SDK checksums, unsigned trailers and expanded external
 client evidence.

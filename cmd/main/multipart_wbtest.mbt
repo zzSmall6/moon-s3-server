@@ -39,6 +39,19 @@ test "multipart completion XML accepts SDK layouts and validates structure" {
     ),
     Some([{ number: 1, etag, checksum_algorithm: "CRC32C", checksum: crc32c, }]),
   )
+  let crc64nvme = "rosUhgp5mIg="
+  assert_eq(
+    parse_completed_parts(
+      "<CompleteMultipartUpload><Part><PartNumber>1</PartNumber><ETag>\"" +
+      etag +
+      "\"</ETag><ChecksumCRC64NVME>" +
+      crc64nvme +
+      "</ChecksumCRC64NVME></Part></CompleteMultipartUpload>",
+    ),
+    Some([
+      { number: 1, etag, checksum_algorithm: "CRC64NVME", checksum: crc64nvme, },
+    ]),
+  )
   for
     text in [
       "",
@@ -74,6 +87,11 @@ test "multipart completion XML accepts SDK layouts and validates structure" {
       "</ChecksumCRC32C></Part></CompleteMultipartUpload>",
       "<CompleteMultipartUpload><Part><PartNumber>1</PartNumber><ETag>" +
       etag +
+      "</ETag><ChecksumCRC64NVME>" +
+      checksum +
+      "</ChecksumCRC64NVME></Part></CompleteMultipartUpload>",
+      "<CompleteMultipartUpload><Part><PartNumber>1</PartNumber><ETag>" +
+      etag +
       "</ETag><ChecksumSHA256>" +
       checksum +
       "</ChecksumSHA256><ChecksumCRC32>AAAAAA==</ChecksumCRC32></Part></CompleteMultipartUpload>",
@@ -83,6 +101,40 @@ test "multipart completion XML accepts SDK layouts and validates structure" {
       "<!DOCTYPE x><CompleteMultipartUpload></CompleteMultipartUpload>",
     ] {
     assert_eq(parse_completed_parts(text), None)
+  }
+}
+
+///|
+test "multipart checksum types default legacy manifests and reject unsupported combinations" {
+  assert_eq(stored_checksum_type("", "CRC32"), "COMPOSITE")
+  assert_eq(stored_checksum_type("", "CRC64NVME"), "FULL_OBJECT")
+  assert_eq(
+    stored_checksum_type("checksum-type=FULL_OBJECT\n", "CRC32"),
+    "FULL_OBJECT",
+  )
+  assert_eq(
+    stored_checksum_type("checksum-type=FULL_OBJECT\n", "CRC64NVME"),
+    "FULL_OBJECT",
+  )
+  assert_eq(
+    stored_checksum_type("checksum-type=COMPOSITE\n", "SHA256"),
+    "COMPOSITE",
+  )
+  for
+    pair in [
+      ("checksum-type=COMPOSITE\n", "CRC64NVME"),
+      ("checksum-type=FULL_OBJECT\n", "SHA256"),
+      ("checksum-type=FULL_OBJECT\n", ""),
+      ("checksum-type=PART\n", "CRC32"),
+    ] {
+    let (text, algorithm) = pair
+    let raised = try {
+      ignore(stored_checksum_type(text, algorithm))
+      false
+    } catch {
+      _ => true
+    }
+    assert_true(raised)
   }
 }
 

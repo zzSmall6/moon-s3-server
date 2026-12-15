@@ -33,6 +33,15 @@ def crc32c(data):
     return base64.b64encode((checksum ^ 0xffffffff).to_bytes(4, "big")).decode()
 
 
+def crc64nvme(data):
+    checksum = 0xFFFFFFFFFFFFFFFF
+    for byte in data:
+        checksum ^= byte
+        for _ in range(8):
+            checksum = (checksum >> 1) ^ 0x9A6C9329AC4BC9B5 if checksum & 1 else checksum >> 1
+    return base64.b64encode((checksum ^ 0xFFFFFFFFFFFFFFFF).to_bytes(8, "big")).decode()
+
+
 def main():
     parser = argparse.ArgumentParser(description="Test server-side copying against an authenticated temporary server.")
     parser.add_argument("--sdk", action="store_true", help="also check botocore copy and multipart-source interoperability")
@@ -145,6 +154,24 @@ def main():
                 assert copied["x-amz-checksum-crc32c"] == crc32c(payload)
                 assert copied["x-amz-checksum-type"] == "FULL_OBJECT"
 
+                crc64_destination = "/destination-bucket/copied-crc64"
+                status, _, body = copy(target=crc64_destination,
+                                       headers={"x-amz-checksum-algorithm": "CRC64NVME"})
+                assert status == 200, (status, body)
+                document = ET.fromstring(body)
+                assert document.findtext("s3:ChecksumCRC64NVME", namespaces=NS) == crc64nvme(payload)
+                assert document.findtext("s3:ChecksumType", namespaces=NS) == "FULL_OBJECT"
+                status, headers, body = request(
+                    "GET", crc64_destination, headers={"x-amz-checksum-mode": "ENABLED"})
+                assert (status, body) == (200, payload)
+                assert headers["x-amz-checksum-crc64nvme"] == crc64nvme(payload)
+                assert headers["x-amz-checksum-type"] == "FULL_OBJECT"
+                status, headers, body = request(
+                    "GET", crc64_destination,
+                    headers={"Range": "bytes=0-3", "x-amz-checksum-mode": "ENABLED"})
+                assert (status, body) == (206, payload[:4])
+                assert "x-amz-checksum-crc64nvme" not in headers
+
                 error(copy(source="/source-bucket/missing"), 404, "NoSuchKey")
                 error(copy(source="/absent-bucket/source"), 404, "NoSuchBucket")
                 error(copy(target="/absent-bucket/destination"), 404, "NoSuchBucket")
@@ -197,6 +224,10 @@ def main():
                 server = start()
                 assert request("GET", destination_path)[2] == payload
                 assert request("HEAD", destination_path)[1]["Content-Type"] == "application/updated"
+                copied = request("HEAD", crc64_destination,
+                                 headers={"x-amz-checksum-mode": "ENABLED"})[1]
+                assert copied["x-amz-checksum-crc64nvme"] == crc64nvme(payload)
+                assert copied["x-amz-checksum-type"] == "FULL_OBJECT"
                 print("Copy HTTP regression passed: encoding, metadata, conditions, signatures, disk failure, concurrency and restart.")
 
                 if arguments.sdk:
@@ -225,6 +256,12 @@ def main():
                         copied = client.head_object(**destination, ChecksumMode="ENABLED")
                         assert copied["ChecksumCRC32"] == result["CopyObjectResult"]["ChecksumCRC32"]
                         assert copied["ChecksumType"] == "FULL_OBJECT"
+                        result = client.copy_object(**destination, CopySource=source, ChecksumAlgorithm="CRC64NVME")
+                        assert result["CopyObjectResult"]["ChecksumCRC64NVME"] == crc64nvme(payload)
+                        assert result["CopyObjectResult"]["ChecksumType"] == "FULL_OBJECT"
+                        copied = client.head_object(**destination, ChecksumMode="ENABLED")
+                        assert copied["ChecksumCRC64NVME"] == crc64nvme(payload)
+                        assert copied["ChecksumType"] == "FULL_OBJECT"
                         with client.get_object(**destination, Range="bytes=0-3", ChecksumMode="ENABLED")["Body"] as body:
                             assert body.read() == payload[:4]
                         link = urllib.parse.urlsplit(client.generate_presigned_url("copy_object", Params={**destination, "CopySource": source}))
@@ -249,7 +286,36 @@ def main():
                         with client.get_object(**destination)["Body"] as body:
                             assert body.read() == first + last
                         assert client.head_object(**destination)["ContentType"] == "application/multipart"
-                        print("Botocore copy passed: encoded sources, metadata replacement, presigned copy and multipart sources.")
+                        crc64_multipart = {"Bucket": "source-bucket", "Key": "multipart-crc64"}
+                        crc64_upload = client.create_multipart_upload(
+                            **crc64_multipart, ChecksumAlgorithm="CRC64NVME",
+                            ChecksumType="FULL_OBJECT")["UploadId"]
+                        copied = client.upload_part_copy(
+                            **crc64_multipart, UploadId=crc64_upload, PartNumber=1,
+                            CopySource=source)
+                        copied_crc64 = copied["CopyPartResult"]["ChecksumCRC64NVME"]
+                        assert copied_crc64 == crc64nvme(payload)
+                        listed = client.list_parts(**crc64_multipart, UploadId=crc64_upload)
+                        assert listed["ChecksumAlgorithm"] == "CRC64NVME"
+                        assert listed["ChecksumType"] == "FULL_OBJECT"
+                        assert listed["Parts"][0]["ChecksumCRC64NVME"] == copied_crc64
+                        completed = client.complete_multipart_upload(
+                            **crc64_multipart, UploadId=crc64_upload,
+                            ChecksumType="FULL_OBJECT", ChecksumCRC64NVME=copied_crc64,
+                            MultipartUpload={"Parts": [{
+                                "PartNumber": 1,
+                                "ETag": copied["CopyPartResult"]["ETag"],
+                                "ChecksumCRC64NVME": copied_crc64,
+                            }]})
+                        assert completed["ChecksumCRC64NVME"] == copied_crc64
+                        assert completed["ChecksumType"] == "FULL_OBJECT"
+                        downloaded = client.get_object(**crc64_multipart, ChecksumMode="ENABLED")
+                        with downloaded["Body"] as body:
+                            assert body.read() == payload
+                        assert downloaded["ChecksumCRC64NVME"] == copied_crc64
+                        assert downloaded["ChecksumType"] == "FULL_OBJECT"
+                        client.delete_object(**crc64_multipart)
+                        print("Botocore copy passed: encoded sources, metadata replacement, presigned copy, CRC64NVME and multipart sources.")
                     finally:
                         client.close()
             except BaseException:

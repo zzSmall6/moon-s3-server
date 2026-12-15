@@ -176,7 +176,27 @@ fn request_body_length(request : @http.Request) -> Int64 {
 }
 
 ///|
-fn unsupported_headers(request : @http.Request) -> Bool {
+fn checksum_type_operation(
+  request : @http.Request,
+  path : String,
+  params : Array[@core.QueryParam],
+) -> Bool {
+  let (_, key) = @core.split_bucket_key(path)
+  key is Some(_) &&
+  request.meth is Post &&
+  @core.query_value(params, "partNumber") is None &&
+  (
+    @core.query_value(params, "uploads") is Some(_) ||
+    @core.query_value(params, "uploadId") is Some(_)
+  )
+}
+
+///|
+fn unsupported_headers(
+  request : @http.Request,
+  path : String,
+  params : Array[@core.QueryParam],
+) -> Bool {
   request.headers
   .keys()
   .any(name => {
@@ -187,8 +207,11 @@ fn unsupported_headers(request : @http.Request) -> Bool {
       name.has_prefix("x-amz-checksum-") &&
       name != "x-amz-checksum-crc32" &&
       name != "x-amz-checksum-crc32c" &&
+      name != "x-amz-checksum-crc64nvme" &&
       name != "x-amz-checksum-sha256" &&
       name != "x-amz-checksum-algorithm" &&
+      !(name == "x-amz-checksum-type" &&
+      checksum_type_operation(request, path, params)) &&
       !(name == "x-amz-checksum-mode" &&
       (request.meth is Get || request.meth is Head) &&
       header(request.headers, name) == "ENABLED")
@@ -197,12 +220,14 @@ fn unsupported_headers(request : @http.Request) -> Bool {
       name == "x-amz-checksum-algorithm" &&
       header(request.headers, name) != "CRC32" &&
       header(request.headers, name) != "CRC32C" &&
+      header(request.headers, name) != "CRC64NVME" &&
       header(request.headers, name) != "SHA256"
     ) ||
     (
       name == "x-amz-sdk-checksum-algorithm" &&
       header(request.headers, name) != "CRC32" &&
       header(request.headers, name) != "CRC32C" &&
+      header(request.headers, name) != "CRC64NVME" &&
       header(request.headers, name) != "SHA256"
     ) ||
     name.has_prefix("x-amz-object-lock-") ||
@@ -217,6 +242,7 @@ fn unsupported_headers(request : @http.Request) -> Bool {
           names.any(name => {
             name != "x-amz-checksum-crc32" &&
             name != "x-amz-checksum-crc32c" &&
+            name != "x-amz-checksum-crc64nvme" &&
             name != "x-amz-checksum-sha256"
           })
         None => false

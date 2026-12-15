@@ -127,3 +127,26 @@ test "object parts records accept CRC32C checksums" {
   assert_true(valid_object_parts(etag, 3L, decoded))
   assert_false(valid_part_checksum("CRC32C", "CuoiEA"))
 }
+
+///|
+test "object parts records accept CRC64NVME checksums" {
+  let etag = "0123456789abcdef0123456789abcdef-1"
+  let checksum = "rosUhgp5mIg="
+  let parts : Array[ObjectPart] = [
+    {
+      number: 1,
+      etag: "11111111111111111111111111111111",
+      size: 3L,
+      checksum_algorithm: "CRC64NVME",
+      checksum,
+    },
+  ]
+  let (decoded_etag, decoded) = parse_object_parts_record(
+    object_parts_record(etag, parts),
+  ).unwrap()
+  assert_eq(decoded_etag, etag)
+  assert_eq(decoded[0].checksum_algorithm, "CRC64NVME")
+  assert_eq(decoded[0].checksum, checksum)
+  assert_true(valid_object_parts(etag, 3L, decoded))
+  assert_false(valid_part_checksum("CRC64NVME", "CuoiEA=="))
+}

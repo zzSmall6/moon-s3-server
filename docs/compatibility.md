@@ -68,23 +68,20 @@ This configuration provides no evidence of IAM compatibility.
 | Listing | ListObjects V1/V2, prefix, delimiter, pagination, URL encoding; V1 marker and V2 cursor/start-after | XML character references preserve carriage returns in keys and markers; use `encoding-type=url` for characters XML 1.0 cannot represent. V1 includes owner; V2 `fetch-owner=true` returns the service owner `moonbit`; tokens do not provide a snapshot |
 | Objects | PUT/GET/HEAD/DELETE, ETag, Content-Type, custom metadata, standard HTTP metadata, object tags, object attributes, object ACLs, one Range, read/write conditions, response header overrides | Custom metadata limited to 2 KiB ASCII; tags limited to ten pairs with the [documented profile](tagging.md); HTTP metadata limited to 8 KiB total and control-character-free; ACLs limited to owner/`AllUsers`/`AuthenticatedUsers`; only `STANDARD` storage class; no encryption |
 | Copy | CopyObject and UploadPartCopy, source conditions/version selection; CopyObject COPY/REPLACE metadata and tags independently | CopyObject and copied part limit 5 GiB; part range must be explicit `bytes=first-last` or omitted; UploadPartCopy does not alter destination tags |
-| Multipart | Initiate, upload/list parts, list uploads, complete, abort, startup recovery, expiration; CRC32/CRC32C/SHA256 part and composite completion checksums | 1–10000 parts; 5 MiB minimum except last; parts must fit request and shared staging limits; the composite checksum is persisted as the object checksum with type `COMPOSITE` |
+| Multipart | Initiate, upload/list parts, list uploads, complete, abort, startup recovery, expiration; CRC32/CRC32C/CRC64NVME/SHA256 part checksums and selectable completion types | 1–10000 parts; 5 MiB minimum except last; parts must fit request and shared staging limits; completion checksum rules are in Integrity |
 | Batch delete | `POST /bucket?delete`, 1–1000 keys, optional VersionId, Quiet, per-key errors | At most 1 MiB XML; no conditional object fields, MFA, object-lock retention or batch-wide conditions |
-| Integrity | Content-MD5; CRC32/CRC32C/SHA-256 headers or trailers; unsigned and SigV4-signed streaming chunks and trailers; multipart part and composite completion checksums; persisted object checksums and full-object SHA-256 fallback | Other checksum algorithms rejected; PUT and CopyObject persist `FULL_OBJECT`, Complete persists `COMPOSITE`; records without an explicit object checksum report the stored full-object SHA-256 |
+| Integrity | Content-MD5; CRC32/CRC32C/CRC64NVME/SHA-256 headers or trailers; unsigned and SigV4-signed streaming chunks/trailers; multipart part and completion checksums; persisted checksums and SHA-256 fallback | Other algorithms rejected; CRC64NVME permits only `FULL_OBJECT` (default), SHA256 only `COMPOSITE`, CRC32/CRC32C both (default `COMPOSITE`); PUT/CopyObject persist `FULL_OBJECT`; Complete persists the initiated type and rejects a type or value mismatch with `400 BadDigest`; records without a declared checksum report the stored full-object SHA-256 |
 | Settings | Bucket CORS, enable/suspend versioning, bucket tags, restricted public-read policies, policy status, restricted bucket ACLs | General IAM, lifecycle, replication and encryption configuration outside the contract |
 
 `GetObjectAttributes` supports ETag, checksum, storage class, object size and
 multipart parts. New completions store bounded part sidecars; `ObjectParts`
 honors the max-parts and marker headers and reports total, next marker and
-truncation. When the upload declares `x-amz-checksum-algorithm`, UploadPart,
-ListParts and ObjectParts report CRC32, CRC32C or SHA256 checksums; Complete
-validates supplied part checksums, validates a supplied composite checksum and
-returns the composite in the completion response. The composite is stored with
-the completed object and returned by `GetObjectAttributes` and checksum-mode
-GET/HEAD. Older multipart objects retain only their ETag count; records without
-an explicit object checksum fall back to the server-computed full-object
-SHA-256. Offline checks, backups and restores validate and preserve both the
-object checksum fields and part sidecars.
+truncation. When an upload declares a checksum algorithm, UploadPart,
+UploadPartCopy, ListParts, ListMultipartUploads and ObjectParts expose the
+algorithm, type and per-part values; Complete validates supplied part checksums
+and a supplied completion checksum. Older multipart objects retain only their
+ETag count. Offline checks, backups and restores preserve checksum fields and
+part sidecars.
 
 Batch deletion validates the entire document before deleting any object.
 After validation, entries execute sequentially under the mutation lock using
@@ -104,12 +101,11 @@ checksum behavior is accepted by boto3/botocore and AWS CLI; the CLI uses a
 private path-style config. Do not supply encryption flags.
 `x-amz-storage-class: STANDARD` is accepted; other storage classes return 501.
 Custom and HTTP metadata follow the [documented limits](metadata.md). CRC32,
-CRC32C and SHA-256 request checksums in headers or trailers are verified, including
-`STREAMING-AWS4-HMAC-SHA256-PAYLOAD-TRAILER` trailer signatures.
-`x-amz-checksum-mode: ENABLED` returns the persisted CRC32, CRC32C or SHA256 and
-`x-amz-checksum-type` on full GET/HEAD responses. It omits the checksum for
-partial content. CopyObject accepts CRC32, CRC32C or SHA256 and persists and
-returns the matching `FULL_OBJECT` checksum.
+CRC32C, CRC64NVME and SHA-256 request checksums are verified from headers or
+trailers, including `STREAMING-AWS4-HMAC-SHA256-PAYLOAD-TRAILER` signatures.
+`x-amz-checksum-mode: ENABLED` returns the persisted checksum and
+`x-amz-checksum-type` on full GET/HEAD responses and omits checksums for partial
+content. CopyObject calculates and returns the matching `FULL_OBJECT` checksum.
 
 ACLs are a restricted compatibility subset rather than general AWS IAM:
 only the canonical owner, `AllUsers` and `AuthenticatedUsers` grantees and the
@@ -124,12 +120,19 @@ Default file-size-based multipart `cp`, `pipe` stdin uploads, and
 `cp --checksum CRC32|CRC32C|SHA256` are covered over TLS and plain HTTP; the
 HTTP path exercises signed streaming chunks and trailers. Mirror/sync and
 advanced management commands remain outside this acceptance. `mc` may probe
-`?object-lock`; the server explicitly rejects it
-with 501 and this pinned client continues ordinary file operations. The local TLS regression uses a
+`?object-lock`; the server explicitly rejects it with 501 and this pinned
+client continues ordinary file operations. The local TLS regression uses a
 temporary self-signed certificate and `--insecure`; use a trusted certificate
 with verification in deployments.
 
 ## Acceptance results
+
+The [checksum acceptance record](checksum-acceptance.md) verifies source
+`194a178` against native checks, 26 local suites, ten SDK suites and the pinned
+external clients. It covers object checksum persistence and CRC32C. CRC64NVME
+and multipart `FULL_OBJECT`/`COMPOSITE` selection were added after that revision
+and are covered by local and pinned SDK regression suites; a clean-revision
+record is required when they are committed.
 
 The [P1 acceptance record](p1-acceptance.md) verifies source `c01bb96` against
 the pinned clients, ten SDK suites and the local regression set. It also records

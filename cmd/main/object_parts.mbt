@@ -10,15 +10,7 @@ struct ObjectPart {
 
 ///|
 fn valid_part_checksum(algorithm : String, value : String) -> Bool {
-  let expected = if algorithm == "SHA256" {
-    32
-  } else if algorithm == "CRC32" || algorithm == "CRC32C" {
-    4
-  } else {
-    return false
-  }
-  let bytes = @base64.decode(value) catch { _ => return false }
-  bytes.length() == expected && @base64.encode(bytes.clamped_view()) == value
+  valid_object_checksum_value(algorithm, value)
 }
 
 ///|

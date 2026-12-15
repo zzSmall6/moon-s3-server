@@ -272,13 +272,7 @@ async fn handle_object_attributes(
         part.size.to_string() +
         "</Size>"
       if !part.checksum.is_empty() {
-        let name = if part.checksum_algorithm == "SHA256" {
-          "ChecksumSHA256"
-        } else if part.checksum_algorithm == "CRC32C" {
-          "ChecksumCRC32C"
-        } else {
-          "ChecksumCRC32"
-        }
+        let name = object_checksum_xml_name(part.checksum_algorithm)
         xml += "<" + name + ">" + part.checksum + "</" + name + ">"
       }
       xml += "</Part>"

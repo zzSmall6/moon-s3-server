@@ -4,6 +4,7 @@ struct MultipartUpload {
   key : String
   content_type : String
   checksum_algorithm : String
+  checksum_type : String
   user_metadata : String
   tags : String
   acl : String
@@ -14,13 +15,26 @@ struct MultipartUpload {
 ///|
 fn stored_checksum_algorithm(text : String) -> String raise {
   let value = meta_value(text, "checksum-algorithm")
-  if value.is_empty() ||
-    value == "SHA256" ||
-    value == "CRC32" ||
-    value == "CRC32C" {
+  if value.is_empty() || valid_object_checksum_algorithm(value) {
     value
   } else {
     raise Failure("Invalid multipart checksum algorithm record")
+  }
+}
+
+///|
+fn stored_checksum_type(text : String, algorithm : String) -> String raise {
+  let value = meta_value(text, "checksum-type")
+  if value.is_empty() {
+    if algorithm.is_empty() {
+      ""
+    } else {
+      default_multipart_checksum_type(algorithm)
+    }
+  } else if !valid_multipart_checksum_type(algorithm, value) {
+    raise Failure("Invalid multipart checksum type record")
+  } else {
+    value
   }
 }
 
@@ -66,12 +80,15 @@ async fn load_upload(
     Some(initiated) => initiated
     None => return None
   }
+  let checksum_algorithm = stored_checksum_algorithm(text)
+  let checksum_type = stored_checksum_type(text, checksum_algorithm)
   Some({
     id,
     key,
     initiated,
     content_type: meta_value(text, "content-type"),
-    checksum_algorithm: stored_checksum_algorithm(text),
+    checksum_algorithm,
+    checksum_type,
     tags: stored_tags(upload_dir(config, bucket, id) + "/manifest"),
     user_metadata: stored_user_metadata(
       upload_dir(config, bucket, id) + "/manifest",
@@ -148,6 +165,7 @@ async fn part_digest(path : String, checksum_algorithm : String) -> PartDigest {
   let sha256 = @crypto.SHA256::new()
   let mut crc32 = 0xffffffffU
   let mut crc32c = 0xffffffffU
+  let mut crc64nvme = 0xffffffffffffffffUL
   while file.read_some(max_len=65536) is Some(chunk) {
     hash.update(chunk)
     if checksum_algorithm == "SHA256" {
@@ -156,6 +174,8 @@ async fn part_digest(path : String, checksum_algorithm : String) -> PartDigest {
       crc32 = crc32_update(crc32, chunk)
     } else if checksum_algorithm == "CRC32C" {
       crc32c = crc32c_update(crc32c, chunk)
+    } else if checksum_algorithm == "CRC64NVME" {
+      crc64nvme = crc64nvme_update(crc64nvme, chunk)
     }
   }
   let digest = hash.finalize()
@@ -165,6 +185,8 @@ async fn part_digest(path : String, checksum_algorithm : String) -> PartDigest {
     crc32_encoded(crc32)
   } else if checksum_algorithm == "CRC32C" {
     crc32c_encoded(crc32c)
+  } else if checksum_algorithm == "CRC64NVME" {
+    crc64nvme_encoded(crc64nvme)
   } else {
     ""
   }
@@ -199,6 +221,17 @@ async fn crc32c_file(path : String) -> String {
 }
 
 ///|
+async fn crc64nvme_file(path : String) -> String {
+  let file = @fs.open(path, mode=ReadOnly)
+  defer file.close()
+  let mut crc64nvme = 0xffffffffffffffffUL
+  while file.read_some(max_len=65536) is Some(chunk) {
+    crc64nvme = crc64nvme_update(crc64nvme, chunk)
+  }
+  crc64nvme_encoded(crc64nvme)
+}
+
+///|
 fn bytes_sha256_base64(body : Bytes) -> String {
   let hash = @crypto.SHA256::new()
   hash.update(body)
@@ -213,6 +246,11 @@ fn bytes_crc32_base64(body : Bytes) -> String {
 ///|
 fn bytes_crc32c_base64(body : Bytes) -> String {
   crc32c_encoded(crc32c_update(0xffffffffU, body))
+}
+
+///|
+fn bytes_crc64nvme_base64(body : Bytes) -> String {
+  crc64nvme_encoded(crc64nvme_update(0xffffffffffffffffUL, body))
 }
 
 ///|
@@ -239,17 +277,55 @@ async fn initiate_upload(
   let id = @crypto.bytes_to_hex_string(random)
   let checksum_algorithm = header(request.headers, "x-amz-checksum-algorithm")
   if !checksum_algorithm.is_empty() &&
-    checksum_algorithm != "SHA256" &&
-    checksum_algorithm != "CRC32" &&
-    checksum_algorithm != "CRC32C" {
+    !valid_object_checksum_algorithm(checksum_algorithm) {
     send_error(
       conn,
       501,
       "NotImplemented",
-      "Multipart checksums support CRC32, CRC32C and SHA256 only.",
+      "Multipart checksums support CRC32, CRC32C, CRC64NVME and SHA256 only.",
       config.cors_origin,
     )
     return
+  }
+  let requested_checksum_type = header(request.headers, "x-amz-checksum-type")
+  if !requested_checksum_type.is_empty() &&
+    !valid_object_checksum_type(requested_checksum_type) {
+    send_error(
+      conn,
+      400,
+      "InvalidArgument",
+      "x-amz-checksum-type must be COMPOSITE or FULL_OBJECT.",
+      config.cors_origin,
+    )
+    return
+  }
+  let checksum_type = if checksum_algorithm.is_empty() {
+    if !requested_checksum_type.is_empty() {
+      send_error(
+        conn,
+        400,
+        "InvalidRequest",
+        "x-amz-checksum-type requires x-amz-checksum-algorithm.",
+        config.cors_origin,
+      )
+      return
+    }
+    ""
+  } else if requested_checksum_type.is_empty() {
+    default_multipart_checksum_type(checksum_algorithm)
+  } else if !valid_multipart_checksum_type(
+      checksum_algorithm, requested_checksum_type,
+    ) {
+    send_error(
+      conn,
+      400,
+      "InvalidRequest",
+      "The checksum type is not supported for the selected checksum algorithm.",
+      config.cors_origin,
+    )
+    return
+  } else {
+    requested_checksum_type
   }
   let base = bucket_dir(config, bucket) + "/.uploads"
   @fs.mkdir(base, allow_exist=true)
@@ -283,7 +359,11 @@ async fn initiate_upload(
     (if checksum_algorithm.is_empty() {
       ""
     } else {
-      "checksum-algorithm=" + checksum_algorithm + "\n"
+      "checksum-algorithm=" +
+      checksum_algorithm +
+      "\nchecksum-type=" +
+      checksum_type +
+      "\n"
     }) +
     user_metadata_record(request_user_metadata(request).unwrap()) +
     tags_record(request_tags(request).unwrap()) +
@@ -296,6 +376,12 @@ async fn initiate_upload(
     object_http_metadata_record(http_metadata),
     sync=Full,
   )
+  if !checksum_algorithm.is_empty() {
+    conn.operation_headers[@http.CaseInsensitiveString(
+      "x-amz-checksum-algorithm",
+    )] = checksum_algorithm
+    conn.operation_headers[@http.CaseInsensitiveString("x-amz-checksum-type")] = checksum_type
+  }
   send_xml(
     conn,
     200,
@@ -378,6 +464,19 @@ async fn upload_part(
           }
         None => bytes_crc32c_base64(body)
       }
+    "CRC64NVME" =>
+      match staged {
+        Some(staged) =>
+          if staged.crc64nvme.is_empty() {
+            match staged.path {
+              Some(path) => crc64nvme_file(path)
+              None => bytes_crc64nvme_base64(staged.data)
+            }
+          } else {
+            staged.crc64nvme
+          }
+        None => bytes_crc64nvme_base64(body)
+      }
     _ => ""
   }
   match staged {
@@ -403,13 +502,7 @@ async fn upload_part(
     "Access-Control-Expose-Headers": "ETag",
   }
   if !checksum.is_empty() {
-    let name = if upload.checksum_algorithm == "SHA256" {
-      "x-amz-checksum-sha256"
-    } else if upload.checksum_algorithm == "CRC32C" {
-      "x-amz-checksum-crc32c"
-    } else {
-      "x-amz-checksum-crc32"
-    }
+    let name = object_checksum_header_name(upload.checksum_algorithm)
     headers[@http.CaseInsensitiveString(name)] = checksum
     headers[@http.CaseInsensitiveString("Access-Control-Expose-Headers")] = "ETag, " +
       name
@@ -484,7 +577,11 @@ async fn list_parts(
     (if upload.checksum_algorithm.is_empty() {
       ""
     } else {
-      "<ChecksumAlgorithm>" + upload.checksum_algorithm + "</ChecksumAlgorithm>"
+      "<ChecksumAlgorithm>" +
+      upload.checksum_algorithm +
+      "</ChecksumAlgorithm><ChecksumType>" +
+      upload.checksum_type +
+      "</ChecksumType>"
     })
   for index in 0..<count {
     let number = numbers[index]
@@ -500,13 +597,7 @@ async fn list_parts(
       digest.size.to_string() +
       "</Size>"
     if !digest.checksum.is_empty() {
-      let name = if upload.checksum_algorithm == "SHA256" {
-        "ChecksumSHA256"
-      } else if upload.checksum_algorithm == "CRC32C" {
-        "ChecksumCRC32C"
-      } else {
-        "ChecksumCRC32"
-      }
+      let name = object_checksum_xml_name(upload.checksum_algorithm)
       xml += "<" + name + ">" + digest.checksum + "</" + name + ">"
     }
     xml += "</Part>"
@@ -527,6 +618,7 @@ async fn complete_upload(
     item in [
       ("x-amz-checksum-crc32", "CRC32"),
       ("x-amz-checksum-crc32c", "CRC32C"),
+      ("x-amz-checksum-crc64nvme", "CRC64NVME"),
       ("x-amz-checksum-sha256", "SHA256"),
     ] {
     let (name, algorithm) = item
@@ -541,6 +633,18 @@ async fn complete_upload(
       )
       return
     }
+  }
+  let requested_checksum_type = header(request.headers, "x-amz-checksum-type")
+  if !requested_checksum_type.is_empty() &&
+    requested_checksum_type != upload.checksum_type {
+    send_error(
+      conn,
+      400,
+      "BadDigest",
+      "The multipart checksum type does not match the upload.",
+      config.cors_origin,
+    )
+    return
   }
   let parts = if body.length() <= 2097152 {
     parse_completed_parts(@utf8.decode_lossy(body.clamped_view()))
@@ -564,6 +668,8 @@ async fn complete_upload(
   let digests : Array[Byte] = []
   let checksum_digests : Array[Byte] = []
   let part_metadata : Array[ObjectPart] = []
+  let collect_composite = !upload.checksum_algorithm.is_empty() &&
+    upload.checksum_type == "COMPOSITE"
   let mut previous = 0
   let mut total = 0L
   for part in parts {
@@ -642,7 +748,7 @@ async fn complete_upload(
     for byte in digest.md5 {
       digests.push(byte)
     }
-    if !upload.checksum_algorithm.is_empty() {
+    if collect_composite {
       let checksum = @base64.decode(digest.checksum) catch {
         _ => {
           send_error(
@@ -672,20 +778,36 @@ async fn complete_upload(
     parts.length().to_string()
   let composite_checksum = if upload.checksum_algorithm.is_empty() {
     ""
+  } else if !collect_composite {
+    ""
   } else if upload.checksum_algorithm == "SHA256" {
     bytes_sha256_base64(Bytes::from_array(checksum_digests))
   } else if upload.checksum_algorithm == "CRC32" {
     crc32_encoded(
       crc32_update(0xffffffffU, Bytes::from_array(checksum_digests)),
     )
-  } else {
+  } else if upload.checksum_algorithm == "CRC32C" {
     crc32c_encoded(
       crc32c_update(0xffffffffU, Bytes::from_array(checksum_digests)),
     )
+  } else {
+    ""
   }
-  let checksum_header = "x-amz-checksum-" + upload.checksum_algorithm.to_lower()
-  let supplied_checksum = header(request.headers, checksum_header)
-  if !supplied_checksum.is_empty() && supplied_checksum != composite_checksum {
+  let checksum_header = if upload.checksum_algorithm.is_empty() {
+    ""
+  } else {
+    object_checksum_header_name(upload.checksum_algorithm)
+  }
+  let supplied_checksum = if checksum_header.is_empty() {
+    ""
+  } else {
+    header(request.headers, checksum_header)
+  }
+  let supplied_checksum_present = !checksum_header.is_empty() &&
+    request.headers.contains(@http.CaseInsensitiveString(checksum_header))
+  if collect_composite &&
+    supplied_checksum_present &&
+    supplied_checksum != composite_checksum {
     send_error(
       conn,
       400,
@@ -709,8 +831,18 @@ async fn complete_upload(
   if !check_upload_disk(config, total, conn) {
     return
   }
+  let mut full_crc32 = 0xffffffffU
+  let mut full_crc32c = 0xffffffffU
+  let mut full_crc64nvme = 0xffffffffffffffffUL
+  let full_sha256 = @crypto.SHA256::new()
   let file = @fs.create(assembled, allow_existing=true)
-  defer file.close()
+  let mut assembled_published = false
+  defer {
+    file.close()
+    if !assembled_published {
+      @fs.remove(assembled, allow_missing=true)
+    }
+  }
   for part in parts {
     let source = @fs.open(
       directory + "/part." + part.number.to_string(),
@@ -721,24 +853,65 @@ async fn complete_upload(
       if !check_upload_disk(config, chunk.length().to_int64(), conn) {
         return
       }
+      if upload.checksum_type == "FULL_OBJECT" {
+        if upload.checksum_algorithm == "SHA256" {
+          full_sha256.update(chunk)
+        } else if upload.checksum_algorithm == "CRC32" {
+          full_crc32 = crc32_update(full_crc32, chunk)
+        } else if upload.checksum_algorithm == "CRC32C" {
+          full_crc32c = crc32c_update(full_crc32c, chunk)
+        } else if upload.checksum_algorithm == "CRC64NVME" {
+          full_crc64nvme = crc64nvme_update(full_crc64nvme, chunk)
+        }
+      }
       file.write(chunk)
     }
   }
   file.sync()
+  let object_checksum_value = if upload.checksum_algorithm.is_empty() {
+    ""
+  } else if upload.checksum_type == "FULL_OBJECT" {
+    if upload.checksum_algorithm == "SHA256" {
+      @base64.encode(Bytes::from_array(full_sha256.finalize()).clamped_view())
+    } else if upload.checksum_algorithm == "CRC32" {
+      crc32_encoded(full_crc32)
+    } else if upload.checksum_algorithm == "CRC32C" {
+      crc32c_encoded(full_crc32c)
+    } else if upload.checksum_algorithm == "CRC64NVME" {
+      crc64nvme_encoded(full_crc64nvme)
+    } else {
+      ""
+    }
+  } else {
+    composite_checksum
+  }
+  if upload.checksum_type == "FULL_OBJECT" &&
+    supplied_checksum_present &&
+    supplied_checksum != object_checksum_value {
+    send_error(
+      conn,
+      400,
+      "BadDigest",
+      "The multipart full object checksum does not match.",
+      config.cors_origin,
+    )
+    return
+  }
   prepare_object(config, bucket, upload.key)
   @fs.rename(
     assembled,
     object_file(config, bucket, upload.key) + ".pending",
     replace=true,
   )
+  assembled_published = true
   sync_directory(directory)
-  let object_checksum : ObjectChecksum = if composite_checksum.is_empty() {
+  let object_checksum : ObjectChecksum = if object_checksum_value.is_empty() {
     empty_object_checksum()
   } else {
     {
       algorithm: upload.checksum_algorithm,
-      value: composite_checksum,
-      checksum_type: "COMPOSITE",
+      value: object_checksum_value,
+      checksum_type: upload.checksum_type,
     }
   }
   let version = commit_object(
@@ -757,20 +930,22 @@ async fn complete_upload(
     event_name="ObjectCreated:CompleteMultipartUpload",
   )
   conn.set_version(version)
-  if !composite_checksum.is_empty() {
-    conn.operation_headers[@http.CaseInsensitiveString(checksum_header)] = composite_checksum
+  if !object_checksum_value.is_empty() {
+    conn.operation_headers[@http.CaseInsensitiveString(checksum_header)] = object_checksum_value
   }
-  let checksum_xml = if composite_checksum.is_empty() {
+  let checksum_xml = if object_checksum_value.is_empty() {
     ""
   } else {
     let name = object_checksum_xml_name(upload.checksum_algorithm)
     "<" +
     name +
     ">" +
-    composite_checksum +
+    object_checksum_value +
     "</" +
     name +
-    "><ChecksumType>COMPOSITE</ChecksumType>"
+    "><ChecksumType>" +
+    upload.checksum_type +
+    "</ChecksumType>"
   }
   send_xml(
     conn,
@@ -901,7 +1076,17 @@ async fn list_uploads(
       upload.id +
       "</UploadId><Initiated>" +
       iso_time(upload.initiated) +
-      "</Initiated><StorageClass>STANDARD</StorageClass></Upload>"
+      "</Initiated><StorageClass>STANDARD</StorageClass>" +
+      (if upload.checksum_algorithm.is_empty() {
+        ""
+      } else {
+        "<ChecksumAlgorithm>" +
+        upload.checksum_algorithm +
+        "</ChecksumAlgorithm><ChecksumType>" +
+        upload.checksum_type +
+        "</ChecksumType>"
+      }) +
+      "</Upload>"
   }
   send_xml(
     conn,

@@ -9,6 +9,21 @@
   the existing full-object SHA-256 fallback.
 - Offline checks, backups and restores validate and preserve the new fields.
 
+## CRC64NVME and multipart checksum types
+
+- CRC64NVME uses S3's 8-byte big-endian Base64 form. PUT and UploadPart verify
+  it from headers, unsigned trailers and SigV4-signed trailers; CopyObject and
+  UploadPartCopy compute it; checksum mode, checksum attributes, multipart
+  listings and version history return or preserve it.
+- Multipart initiation accepts `x-amz-checksum-type`: CRC64NVME permits only
+  `FULL_OBJECT` (default), SHA256 only `COMPOSITE`, and CRC32/CRC32C both with a
+  `COMPOSITE` default. Complete computes a missing completion checksum, rejects
+  a type or value mismatch with `400 BadDigest`, and persists the checksum and
+  type. ListParts, ListMultipartUploads, GetObjectAttributes and ObjectParts
+  expose them.
+- Offline checks, backups and restores validate and preserve CRC64NVME,
+  checksum types and legacy manifests without an explicit type.
+
 ## P2 CRC32C and multipart clients
 
 - CRC32C request checksums are verified from headers and unsigned or SigV4
@@ -47,13 +62,12 @@
 
 ## Multipart part checksums
 
-- Initiate accepts `x-amz-checksum-algorithm: CRC32|CRC32C|SHA256`. UploadPart
-  returns the matching checksum header; ListParts, CopyPart and ObjectParts
-  report per-part checksums; Complete validates checksum entries and a supplied
-  composite checksum against stored parts.
+- Multipart initiation accepts `x-amz-checksum-algorithm` for all four
+  algorithms; UploadPart, UploadPartCopy, ListParts and ObjectParts report
+  per-part values; Complete validates part checksums and a supplied completion
+  checksum before persisting the selected checksum and type.
 - Part metadata records remain compatible with older three-column rows and are
-  bounded at 2 MiB. Completion returns and persists the composite checksum for
-  later checksum-mode and GetObjectAttributes responses.
+  bounded at 2 MiB.
 
 # v0.1.4
 

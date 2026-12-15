@@ -27,6 +27,15 @@ def crc32c_value(body):
     return base64.b64encode((checksum ^ 0xffffffff).to_bytes(4, "big")).decode()
 
 
+def crc64nvme_value(body):
+    checksum = 0xffffffffffffffff
+    for byte in body:
+        checksum ^= byte
+        for _ in range(8):
+            checksum = (checksum >> 1) ^ 0x9a6c9329ac4bc9b5 if checksum & 1 else checksum >> 1
+    return base64.b64encode((checksum ^ 0xffffffffffffffff).to_bytes(8, "big")).decode()
+
+
 def digest_headers(method, path, port, body, extra=None):
     return signing_headers(method, path, f"127.0.0.1:{port}", hashlib.sha256(body).hexdigest(),
                            extra or {}, ACCESS_KEY, SECRET_KEY, "us-east-1")
@@ -283,6 +292,21 @@ def safety(directory):
                                 trailer_chunks("x-amz-checksum-crc32c", crc32c),
                                 crc32c_headers, chunked=True))[0] == 200
         assert client.request("GET", path)[1] == trailer_body
+        crc64 = crc64nvme_value(trailer_body)
+        crc64_headers = digest_headers("PUT", path, port, trailer_body, {
+            "x-amz-trailer": "x-amz-checksum-crc64nvme",
+            "x-amz-sdk-checksum-algorithm": "CRC64NVME"})
+        assert response(pending(port, path, len(trailer_body),
+                                trailer_chunks("x-amz-checksum-crc64nvme", crc64),
+                                crc64_headers, chunked=True))[0] == 200
+        metadata, body = client.request("GET", path, headers={"x-amz-checksum-mode": "ENABLED"})
+        assert body == trailer_body
+        assert metadata["x-amz-checksum-crc64nvme"] == crc64
+        assert metadata["x-amz-checksum-type"] == "FULL_OBJECT"
+        assert response(pending(port, path, len(trailer_body),
+                                trailer_chunks("x-amz-checksum-crc64nvme", crc64nvme_value(b"bad")),
+                                crc64_headers, chunked=True))[0] == 400
+        assert client.request("GET", path)[1] == trailer_body
         malformed = digest_headers("PUT", path, port, trailer_body, {
             "x-amz-trailer": ",x-amz-checksum-crc32",
             "x-amz-sdk-checksum-algorithm": "CRC32"})
@@ -369,6 +393,7 @@ def safety(directory):
         trailer_signed_body = b"signed aws-chunked trailer payload" * 100
         trailer_crc32 = base64.b64encode(zlib.crc32(trailer_signed_body).to_bytes(4, "big")).decode()
         trailer_crc32c = crc32c_value(trailer_signed_body)
+        trailer_crc64 = crc64nvme_value(trailer_signed_body)
         trailer_sha256 = base64.b64encode(hashlib.sha256(trailer_signed_body).digest()).decode()
         trailer_headers = signed_trailer_headers(
             path, port, trailer_signed_body, "x-amz-checksum-crc32", "CRC32")
@@ -398,6 +423,26 @@ def safety(directory):
         assert body == trailer_signed_body
         assert metadata["x-amz-checksum-crc32c"] == trailer_crc32c
         assert metadata["x-amz-checksum-type"] == "FULL_OBJECT"
+        crc64_signed_headers = signed_trailer_headers(
+            path, port, trailer_signed_body, "x-amz-checksum-crc64nvme", "CRC64NVME")
+        crc64_signed_text = f"x-amz-checksum-crc64nvme:{trailer_crc64}\n".encode()
+        crc64_signed_encoded = signed_aws_chunked_trailer_body(
+            trailer_signed_body, crc64_signed_headers, crc64_signed_text)
+        assert response(pending(
+            port, path, len(crc64_signed_encoded), crc64_signed_encoded,
+            crc64_signed_headers))[0] == 200
+        metadata, body = client.request(
+            "GET", path, headers={"x-amz-checksum-mode": "ENABLED"})
+        assert body == trailer_signed_body
+        assert metadata["x-amz-checksum-crc64nvme"] == trailer_crc64
+        assert metadata["x-amz-checksum-type"] == "FULL_OBJECT"
+        bad_crc64_signed_text = b"x-amz-checksum-crc64nvme:AAAAAAAAAAA=\n"
+        bad_crc64_signed = signed_aws_chunked_trailer_body(
+            trailer_signed_body, crc64_signed_headers, bad_crc64_signed_text)
+        assert response(pending(
+            port, path, len(bad_crc64_signed), bad_crc64_signed,
+            crc64_signed_headers))[0] == 400
+        assert client.request("GET", path)[1] == trailer_signed_body
         bad_checksum_text = b"x-amz-checksum-crc32:AAAAAA==\n"
         bad_checksum = signed_aws_chunked_trailer_body(
             trailer_signed_body, trailer_headers, bad_checksum_text)

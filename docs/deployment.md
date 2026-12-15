@@ -139,25 +139,25 @@ proxy. Upload part sizes must fit the configured request limit. Use
 `python3 scripts/safety_regression.py` to verify rejection and cleanup behavior.
 
 Unsupported S3 subresources (including lifecycle, website, replication, object
-lock/retention and encryption configuration), encryption and checksum
-algorithms other than CRC32/CRC32C/SHA-256 receive 501 without changing objects.
-Custom metadata follows the [2 KiB ASCII profile](metadata.md).
+lock/retention and encryption configuration), encryption, and checksum
+algorithms other than CRC32/CRC32C/CRC64NVME/SHA-256 receive 501 without
+changing objects. Custom metadata follows the [2 KiB ASCII profile](metadata.md).
 Unknown query parameters are rejected; `x-id` is accepted for SDK operation IDs.
-Content-MD5 is validated: malformed digests receive InvalidDigest and mismatches
-receive BadDigest. Object keys and query strings require valid percent encoding
-and UTF-8.
-Request CRC32 and CRC32C use the Base64 big-endian digest and are verified when
-present, including SDK-generated checksums on CORS and policy requests. For
-body-bearing requests, a CRC32, CRC32C or SHA-256 algorithm declaration requires
-its matching digest. These trailers are accepted for unsigned and SigV4-signed
-`aws-chunked` uploads. Signed chunks are verified through the seed-to-final
-signature chain; signed trailers additionally verify `x-amz-trailer-signature`
-over the received trailer text. Decoded lengths are checked in every mode.
-Read requests may ask for `ChecksumMode=ENABLED`; full GET/HEAD responses
-return the persisted upload checksum as `x-amz-checksum-crc32`,
-`x-amz-checksum-crc32c` or `x-amz-checksum-sha256` together with
-`x-amz-checksum-type`. Objects without an explicit checksum fall back to the
-stored full-object SHA-256. Checksums are omitted from partial responses.
+Content-MD5 mismatch returns BadDigest, and malformed digests return
+InvalidDigest. Object keys and query strings require valid percent encoding and
+UTF-8.
+CRC32/CRC32C/CRC64NVME use S3 big-endian Base64; SHA-256 uses the 32-byte digest.
+Present checksums are verified, including SDK-generated CORS and policy
+checksums. A CRC32/CRC32C/CRC64NVME/SHA-256 declaration requires its matching
+digest, from a header or an unsigned/SigV4-signed `aws-chunked` trailer. Signed
+chunks verify the seed-to-final signature chain; signed trailers also verify
+`x-amz-trailer-signature`; decoded lengths are always checked. Multipart
+initiation accepts `x-amz-checksum-type`: CRC64NVME permits only `FULL_OBJECT`
+(default), SHA256 only `COMPOSITE`, and CRC32/CRC32C both (`COMPOSITE` default).
+Complete rejects a type or value mismatch with `400 BadDigest`.
+`ChecksumMode=ENABLED` returns the persisted checksum and `x-amz-checksum-type`
+on full GET/HEAD responses and omits checksums for partial content. Objects
+without a declared checksum fall back to the stored full-object SHA-256.
 
 Object PUT, CopyObject, DELETE and multipart completion support If-Match and
 If-None-Match under the mutation lock. If-Match accepts strong ETags or `*`;
