@@ -54,11 +54,7 @@ async fn load_config() -> Config {
     inventory_valid: false,
     root: setting("root", "./data"),
     bucket_quotas: parse_bucket_quotas(
-      @json.parse(
-        setting("bucket_quotas", "{}"),
-        max_nesting_depth=2,
-        reject_duplicate_keys=true,
-      ),
+      @json.parse(setting("bucket_quotas", "{}"), reject_duplicate_keys=true),
     ),
     listen: setting("listen", "127.0.0.1:9000"),
     credentials: load_credentials(

@@ -32,8 +32,7 @@ fn user_metadata_values(text : String) -> Map[String, String] raise {
   if @utf8.encode(text).length() > 16384 {
     raise Failure("User metadata record is too large")
   }
-  let fields = match
-    @json.parse(text, max_nesting_depth=2, reject_duplicate_keys=true) {
+  let fields = match @json.parse(text, reject_duplicate_keys=true) {
     Object(fields) => fields
     _ => raise Failure("Invalid user metadata record")
   }

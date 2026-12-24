@@ -7,7 +7,7 @@ MoonBit module name remains `Zz04321/moon-s3-server` to preserve imports.
 ## Automation
 
 - **CI** runs on pushes to `main`, pull requests and manual dispatch. It checks
-  formatting/interfaces, native compilation, unit tests, smoke, all 25 local
+  formatting/interfaces, native compilation, unit tests, smoke, all 26 local
   regression suites and the extracted release bundle. Reports and the test
   bundle are retained as Actions artifacts for 14 days.
 - **External compatibility** runs manually. It installs locked clients,
@@ -29,23 +29,21 @@ Copilot environment setup workflow remains separate from these checks.
 ## Toolchain
 
 [toolchain-lock.json](../scripts/toolchain-lock.json) pins the compiler and
-core archives by SHA-256. Upstream dated archive URLs were unavailable during
-setup, so the lock uses upstream `latest` URLs with exact content hashes.
-The locked snapshot contains `moon 0.1.20261126`, `moonc v1.0.0-rc1+3c0520448`
-and `moonrun 0.1.20261126`. The compiler meets the delivery requirement
-`moonc >= 1.0.0-rc1`; the installer checks its exact version after extraction.
-These versions are printed in workflow logs.
-If those URLs change, installation fails before extracting the changed archive;
-it never silently adopts a new compiler. Review a toolchain update, refresh both
-hashes together, rerun native/SDK/external acceptance, then commit the new lock.
+core archives by SHA-256 and uses the official versioned archive URLs. The
+locked snapshot contains `moon 0.1.20261126`, `moonc v1.0.0-rc1+3c0520448` and
+`moonrun 0.1.20261126`. The compiler meets the delivery requirement
+`moonc >= 1.0.0-rc1`; the installer verifies both archive hashes and the exact
+compiler version before use. These versions are printed in workflow logs.
+If an upstream archive or hash changes, installation fails before extracting
+the archive; it never silently adopts a new compiler. Review a toolchain
+update, update the versioned URLs and hashes together, rerun native/SDK/external
+acceptance, then commit the new lock.
 Archive URLs alone are not a permanent mirror: retain the verified archives
 or provide a verified local cache for long-term rebuilds.
 CI caches the two archives under a key derived from the lock file and
-rechecks their hashes on every installation. This lets a retained cache
-continue installing the selected toolchain after upstream `latest` changes.
-An expired or missing cache still requires the matching upstream archives;
-it never accepts mismatching downloads. `--cache DIRECTORY` enables the
-same verified download cache locally.
+rechecks their hashes on every installation. An expired or missing cache still
+requires the matching upstream archives; it never accepts mismatching
+downloads. `--cache DIRECTORY` enables the same verified download cache locally.
 
 ```bash
 python3 scripts/install_toolchain.py --destination /tmp/moon-s3-toolchain
@@ -64,7 +62,7 @@ Ubuntu 22.04 with C build tools and OpenSSL development headers.
 
 Start with a clean checkout of the intended release commit. Update `moon.mod`
 and the release notes before committing a new release version. Package names
-derive from `moon.mod`, currently `v0.1.3`; no release has to be published to
+derive from `moon.mod`, currently `v0.1.5`; no release has to be published to
 build an archive.
 
 ```bash
@@ -89,13 +87,13 @@ output across machines.
 
 ## Install a bundle
 
-Download `moon-s3-server-v0.1.3-linux-x86_64.tar.gz`, `manifest.json` and
+Download `moon-s3-server-v0.1.5-linux-x86_64.tar.gz`, `manifest.json` and
 `SHA256SUMS` from the same release. Then:
 
 ```bash
 sha256sum -c SHA256SUMS
-tar -xzf moon-s3-server-v0.1.3-linux-x86_64.tar.gz
-cd moon-s3-server-v0.1.3-linux-x86_64
+tar -xzf moon-s3-server-v0.1.5-linux-x86_64.tar.gz
+cd moon-s3-server-v0.1.5-linux-x86_64
 MOON_S3_ACCESS_KEY=local-access MOON_S3_SECRET_KEY=replace-this-secret \
   MOON_S3_ROOT=./data MOON_S3_LISTEN=127.0.0.1:9000 bin/moon-s3-server
 ```
@@ -111,7 +109,7 @@ control and use the TLS proxy for remote access; see [deployment](deployment.md)
 The extracted archive has a runtime Dockerfile; it needs no MoonBit compiler:
 
 ```bash
-docker build -t moon-s3-server:v0.1.3 .
+docker build -t moon-s3-server:v0.1.5 .
 export MOON_S3_ACCESS_KEY=local-access
 export MOON_S3_SECRET_KEY=replace-this-secret
 docker compose up -d

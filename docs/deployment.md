@@ -223,7 +223,7 @@ Both return to zero after requests finish; they do not measure total storage.
 ## Docker
 
 The Dockerfile packages a native **Linux** release binary built locally with
-the tested MoonBit toolchain (`moon 0.1.20261102`). Build on the same CPU
+the tested MoonBit toolchain (`moon 0.1.20261126`). Build on the same CPU
 architecture as the image target, with glibc compatible with Debian Bookworm
 (2.36 or older). This keeps compiler installation separate from deployment;
 the image contains only the server and runtime dependencies. Cross-compilation

@@ -41,8 +41,7 @@ fn tags_values(text : String) -> Map[String, String] raise {
   if @utf8.encode(text).length() > 32768 {
     raise Failure("Tags record exceeds 32 KiB")
   }
-  let fields = match
-    @json.parse(text, max_nesting_depth=2, reject_duplicate_keys=true) {
+  let fields = match @json.parse(text, reject_duplicate_keys=true) {
     Object(fields) => fields
     _ => raise Failure("Invalid object tags")
   }

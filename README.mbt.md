@@ -4,7 +4,7 @@ A small S3-compatible object storage server written in MoonBit for local
 development, CI and private deployments. Single machine, local disk,
 path-style URLs.
 
-**Version:** `0.1.4`; see [validation records](docs/acceptance.md) and [compatibility limits](docs/compatibility.md).
+**Version:** `0.1.5`; see [validation records](docs/acceptance.md) and [compatibility limits](docs/compatibility.md).
 
 ## Features
 
@@ -17,8 +17,9 @@ path-style URLs.
 - Transaction recovery, SHA-256 integrity patrol, offline backup/restore, CLI and Web console.
 - JSON configuration, graceful shutdown, logs, metrics and Docker packaging.
 
-`0.1.4` fixes CR/LF object-key identity in XML listings and includes indexed
-listing, UploadPartCopy, integrity checks and object tags. See [release notes](docs/release-notes.md).
+`0.1.5` adds CRC64NVME, multipart `FULL_OBJECT`/`COMPOSITE` checksum types and
+persisted checksum metadata across copies, versions and offline tools. See
+[release notes](docs/release-notes.md).
 
 ## Quick start
 

@@ -29,11 +29,7 @@ fn policy_strings(value : Json) -> Array[String]? {
 
 ///|
 fn parse_bucket_policy(text : String, bucket : String) -> PublicReadPolicy? {
-  let document = @json.parse(
-    text,
-    max_nesting_depth=8,
-    reject_duplicate_keys=true,
-  ) catch {
+  let document = @json.parse(text, reject_duplicate_keys=true) catch {
     _ => return None
   }
   let fields = match document {

@@ -111,11 +111,7 @@ fn object_event(
 
 ///|
 fn valid_event_body(body : String, id : String) -> Bool {
-  let document = @json.parse(
-    body,
-    max_nesting_depth=8,
-    reject_duplicate_keys=true,
-  ) catch {
+  let document = @json.parse(body, reject_duplicate_keys=true) catch {
     _ => return false
   }
   match document {

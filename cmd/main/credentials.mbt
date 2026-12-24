@@ -101,11 +101,7 @@ fn load_credentials(
         @utf8.encode(text).length() > 65536 {
         raise Failure("Conflicting or oversized credentials")
       }
-      Some(
-        parse_credentials(
-          @json.parse(text, max_nesting_depth=4, reject_duplicate_keys=true),
-        ),
-      )
+      Some(parse_credentials(@json.parse(text, reject_duplicate_keys=true)))
     }
     None => {
       if !valid_credentials(access, secret) {

@@ -1,10 +1,6 @@
 ///|
 fn parse_settings(text : String) -> Map[String, String] raise {
-  let document = @json.parse(
-    text,
-    max_nesting_depth=5,
-    reject_duplicate_keys=true,
-  )
+  let document = @json.parse(text, reject_duplicate_keys=true)
   let fields = match document {
     Object(fields) => fields
     _ => raise Failure("Configuration must be a JSON object")

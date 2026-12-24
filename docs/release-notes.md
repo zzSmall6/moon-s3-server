@@ -1,4 +1,12 @@
-# Unreleased
+# v0.1.5
+
+## Release hardening
+
+- Lock the official versioned archive URLs for the verified MoonBit toolchain,
+  keeping `moon 0.1.20261126` and `moonc v1.0.0-rc1+3c0520448` reproducible
+  without relying on moving `latest` downloads.
+- Update JSON parsing calls for the current core API while retaining duplicate
+  key rejection and the existing accepted document shapes.
 
 ## Object checksum persistence
 
@@ -137,4 +145,4 @@ Allow disk space for staging, transaction copies, history and backups.
 
 `0.1.1` introduced multiple credentials and bucket permissions, streaming
 uploads with bounded staging, and a configurable free-disk reserve. These
-features remain available in `0.1.3`.
+features remain available in subsequent releases.
